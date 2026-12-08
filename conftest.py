@@ -133,6 +133,23 @@ def setup(mocker):
     global_setup(mocker)
 
 
+class FakeUpdateTracker:
+    def __init__(self):
+        from pt_miniscreen.update_status import UpdateStatus
+
+        self.status = UpdateStatus()
+
+    def poll(self, now=None):
+        return self.status
+
+
+@pytest.fixture(autouse=True)
+def update_tracker(mocker):
+    tracker = FakeUpdateTracker()
+    mocker.patch("pt_miniscreen.update_status.tracker", tracker)
+    return tracker
+
+
 def setup_app(mocker, screensaver_timeout=3600):
     global_setup(mocker)
     turn_off_bootsplash()

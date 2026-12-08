@@ -1,9 +1,232 @@
-def test_is_updating_follows_the_update_monitor_hold_file(mocker, tmp_path):
-    from pt_miniscreen import update_status
+import os
+from time import time
 
+import pytest
+
+from pt_miniscreen import update_status
+from pt_miniscreen.update_status import (
+    DOWNLOADING,
+    INSTALLING,
+    PLANNING,
+    UPDATING,
+    History,
+    InstallEstimate,
+    UpdateStatus,
+    UURun,
+    package_history,
+    planning_percent,
+)
+
+T0 = 1_700_000_000.0
+
+
+def test_is_updating_follows_the_update_monitor_hold_file(mocker, tmp_path):
     hold_file = tmp_path / "reboot-guard.conf"
     mocker.patch.object(update_status, "UPDATE_HOLD_FILE", str(hold_file))
     assert not update_status.is_updating()
 
     hold_file.write_text("[Unit]\nRefuseManualStart=yes\n")
     assert update_status.is_updating()
+
+
+@pytest.mark.parametrize(
+    "status, text",
+    [
+        (UpdateStatus(DOWNLOADING, 42), "Downloading 42%"),
+        (UpdateStatus(PLANNING), "Planning..."),
+        (UpdateStatus(INSTALLING, 7), "Installing 7%"),
+        (UpdateStatus(UPDATING), "Updating..."),
+    ],
+)
+def test_short_text(status, text):
+    assert status.busy
+    assert status.short_text == text
+
+
+def _uu_line(seconds, message):
+    from datetime import datetime
+
+    stamp = datetime.fromtimestamp(T0 + seconds).strftime("%Y-%m-%d %H:%M:%S")
+    return f"{stamp},000 {message}"
+
+
+def _run(entries):
+    return UURun(start=T0, lines=[_uu_line(s, m) for s, m in entries])
+
+
+def test_planning_counts_through_the_checks_then_waits_for_the_gap():
+    checks = [(i, f"DEBUG Checking: pkg{i}") for i in range(10)]
+    run = _run([(0, "INFO Starting unattended upgrades script")] + checks[:5])
+    assert planning_percent(run, 10, T0 + 5) == 18
+
+    run = _run([(0, "INFO Starting unattended upgrades script")] + checks)
+    halfway_through_gap = T0 + 9 + 0.65 * 9 / 2
+    assert 47 <= planning_percent(run, 10, halfway_through_gap) <= 48
+
+
+def test_planning_has_no_percent_until_it_knows_how_many_to_check():
+    run = _run([(0, "INFO Starting"), (1, "DEBUG Checking: a")])
+    assert planning_percent(run, None, T0 + 2) is None
+    # a long pause means that pass is over, so the count is known
+    assert planning_percent(run, None, T0 + 20) == 60
+
+
+def _dpkg(seconds, kind, package, state=None):
+    state = state or kind
+    return (T0 + seconds, kind, package, state)
+
+
+SLOW_RUN = [
+    _dpkg(0, "startup", "", "startup"),
+    _dpkg(0, "upgrade", "slow"),
+    _dpkg(1, "status", "slow", "unpacked"),
+    _dpkg(2, "upgrade", "quick"),
+    _dpkg(3, "status", "quick", "unpacked"),
+    _dpkg(3, "startup", "", "startup"),
+    _dpkg(3, "configure", "slow"),
+    _dpkg(30, "status", "slow", "installed"),
+    _dpkg(30, "configure", "quick"),
+    _dpkg(31, "status", "quick", "installed"),
+]
+
+
+def test_history_times_each_phase_of_each_package():
+    history = package_history(SLOW_RUN)
+    assert history.seconds["slow"]["configure"] == 27
+    assert history.seconds["quick"]["configure"] == 1
+
+
+def test_install_percent_weights_packages_by_how_long_they_took_before():
+    history = package_history(SLOW_RUN)
+    estimate = InstallEstimate(["slow", "quick"], history)
+    # same run again, shifted later
+    later = [(t + 100, k, p, s) for t, k, p, s in SLOW_RUN]
+
+    assert estimate.percent(later[:6], T0 + 103) < 15
+    # halfway through the slow configure
+    halfway = estimate.percent(later[:7], T0 + 116.5)
+    assert 40 <= halfway <= 60
+    assert estimate.percent(later[:8], T0 + 130) >= 90
+
+
+def test_install_percent_never_reaches_100_while_running():
+    estimate = InstallEstimate(["quick"], History({}, {}))
+    lines = [_dpkg(0, "configure", "quick"), _dpkg(1, "status", "quick", "installed")]
+    assert estimate.percent(lines, T0 + 2) == 99
+
+
+@pytest.fixture
+def device(mocker, tmp_path):
+    """The files and processes an update leaves, on a fake device."""
+    from datetime import datetime
+
+    paths = {
+        "UPDATE_HOLD_FILE": tmp_path / "reboot-guard.conf",
+        "UU_LOG": tmp_path / "unattended-upgrades.log",
+        "UU_PROGRESS_FILE": tmp_path / "unattended-upgrades.progress",
+        "DPKG_LOG": tmp_path / "dpkg.log",
+        "REBOOT_REQUIRED_FILE": tmp_path / "reboot-required",
+        "ARCHIVES_DIR": tmp_path / "archives",
+    }
+    for name, path in paths.items():
+        mocker.patch.object(update_status, name, str(path))
+    mocker.patch.object(update_status, "DPKG_LOGS", str(tmp_path / "dpkg.log*"))
+    (tmp_path / "archives" / "partial").mkdir(parents=True)
+    update_status._uu_cache.update({"key": None, "run": None})
+
+    class Device:
+        start = time() - 100
+        processes = []
+
+        def stamp(self, seconds, fmt="%Y-%m-%d %H:%M:%S"):
+            return datetime.fromtimestamp(self.start + seconds).strftime(fmt)
+
+        def uu(self, seconds, message):
+            with open(paths["UU_LOG"], "a") as f:
+                f.write(f"{self.stamp(seconds)},000 {message}\n")
+            update_status._uu_cache.update({"key": None})
+
+        def dpkg(self, seconds, line):
+            with open(paths["DPKG_LOG"], "a") as f:
+                f.write(f"{self.stamp(seconds)} {line}\n")
+
+        def touch(self, name, seconds):
+            paths[name].touch()
+            os.utime(paths[name], (self.start + seconds, self.start + seconds))
+
+    device = Device()
+    mocker.patch.object(
+        update_status, "_processes", side_effect=lambda: device.processes
+    )
+    mocker.patch.object(update_status, "count_upgradable", return_value=10)
+    mocker.patch.object(update_status, "download_total", return_value=1000.0)
+    device.paths = paths
+    return device
+
+
+def test_tracker_follows_an_update_from_download_to_complete(device):
+    tracker = update_status.UpdateTracker()
+    assert tracker.poll() == UpdateStatus()
+
+    device.processes = [
+        (device.start, ["/usr/bin/apt-get", "-y", "-d", "dist-upgrade"])
+    ]
+    (device.paths["ARCHIVES_DIR"] / "partial" / "a.deb").write_bytes(b"x" * 420)
+    assert tracker.poll() == UpdateStatus(DOWNLOADING, 42)
+
+    device.processes = [
+        (device.start + 10, ["/usr/bin/python3", "/usr/bin/unattended-upgrade", "-d"])
+    ]
+    device.touch("UPDATE_HOLD_FILE", 12)
+    device.uu(10, "INFO Starting unattended upgrades script")
+    for i in range(5):
+        device.uu(11 + i, f"DEBUG Checking: pkg{i}")
+    planning = tracker.poll(now=device.start + 16)
+    assert planning.phase == PLANNING and planning.percent == 18
+
+    device.uu(30, "INFO Packages that will be upgraded: tool linux-image-rpi-v8")
+    device.touch("UU_PROGRESS_FILE", 31)
+    device.dpkg(31, "startup archives unpack")
+    device.dpkg(31, "upgrade tool:arm64 1 2")
+    device.dpkg(32, "status unpacked tool:arm64 2")
+    assert tracker.poll(now=device.start + 33).phase == INSTALLING
+
+    # the kernel, and the initramfs rebuild still to come, outweigh the rest
+    device.dpkg(40, "configure linux-image-rpi-v8:arm64 2 2")
+    installing = tracker.poll(now=device.start + 55)
+    assert installing.phase == INSTALLING and 5 < installing.percent < 50
+
+    device.dpkg(70, "status installed linux-image-rpi-v8:arm64 2")
+    device.uu(71, "INFO All upgrades installed")
+    device.processes = []
+    device.paths["UPDATE_HOLD_FILE"].unlink()
+    complete = tracker.poll(now=device.start + 72)
+    assert complete.phase == update_status.COMPLETE
+    assert complete.restart_required
+    assert complete.run_id == pytest.approx(device.start + 10, abs=1)
+
+    # long after, there is nothing left to say
+    assert tracker.poll(now=device.start + 72 + 600) == UpdateStatus()
+
+
+def test_tracker_says_updating_when_it_cannot_tell_more(device):
+    tracker = update_status.UpdateTracker()
+    device.touch("UPDATE_HOLD_FILE", 0)
+    device.processes = [(device.start, ["/usr/bin/dpkg", "--configure", "-a"])]
+    assert tracker.poll() == UpdateStatus(UPDATING)
+
+
+def test_tracker_ignores_a_pass_that_found_nothing_to_install(device):
+    tracker = update_status.UpdateTracker()
+    device.uu(0, "INFO Starting unattended upgrades script")
+    device.uu(1, "INFO No packages found that can be upgraded unattended")
+    assert tracker.poll() == UpdateStatus()
+
+
+def test_tracker_shows_no_completion_after_a_failed_install(device):
+    tracker = update_status.UpdateTracker()
+    device.uu(0, "INFO Starting unattended upgrades script")
+    device.uu(5, "INFO Packages that will be upgraded: tool")
+    device.touch("UU_PROGRESS_FILE", 6)
+    device.uu(9, "ERROR Installing the upgrades failed!")
+    assert tracker.poll(now=device.start + 10) == UpdateStatus()

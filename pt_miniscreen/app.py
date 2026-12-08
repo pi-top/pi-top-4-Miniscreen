@@ -12,6 +12,8 @@ from .core import App as BaseApp
 from .network_status import needs_sign_in
 from .pages.root.wifi_sign_in import stop_hotspot_if_started
 from .root import RootComponent
+from . import update_status
+from .update_status import COMPLETE
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +25,10 @@ class App(BaseApp):
     WIFI_SIGNED_IN_SECONDS = 3
     # the steps stay lit while someone follows them, but not for hours (OLED wear)
     WIFI_SIGN_IN_KEEP_AWAKE = 300
+    UPDATE_POLL = 2
+    UPDATE_COMPLETE_SECONDS = 600
+    # a dismissed update screen stays away until the update ends or goes quiet
+    UPDATE_QUIET_SECONDS = 1800
 
     def __init__(self, miniscreen=None):
         self.miniscreen = miniscreen
@@ -92,6 +98,13 @@ class App(BaseApp):
         self._sign_in_awake_since = None
         self._sign_in_stop = Event()
         Thread(target=self._watch_wifi_sign_in, daemon=True).start()
+
+        self._update_shown = False
+        self._update_dismissed = False
+        self._update_quiet_since = None
+        self._completed_run = None
+        self._complete_since = None
+        Thread(target=self._watch_update, daemon=True).start()
 
     def brighten(self):
         self.miniscreen.contrast(255)
@@ -164,6 +177,62 @@ class App(BaseApp):
             if self.root.showing_wifi_sign_in:
                 self.root.wifi_signed_in()
                 Timer(self.WIFI_SIGNED_IN_SECONDS, self.root.close_wifi_sign_in).start()
+
+    def _watch_update(self):
+        while not self._sign_in_stop.wait(self.UPDATE_POLL):
+            try:
+                self._check_update(update_status.tracker.poll())
+            except Exception as e:
+                logger.error(f"Update check failed: {e}")
+
+    def _check_update(self, status):
+        if self.root is None:
+            return
+        showing = self.root.showing_update
+        if self._update_shown and not showing:
+            self._update_dismissed = True
+        self._update_shown = showing
+
+        if status.busy:
+            self._update_quiet_since = None
+            self._complete_since = None
+            if showing:
+                self.root.show_update(status)
+            elif (
+                status.percent is not None
+                and not self._update_dismissed
+                and not self.user_has_control
+                and self.root.show_update(status)
+            ):
+                self._update_shown = True
+                self.wake()
+            return
+
+        if status.phase == COMPLETE and status.run_id != self._completed_run:
+            if self.user_has_control or not self.root.show_update(status):
+                return
+            self._completed_run = status.run_id
+            self._complete_since = monotonic()
+            self._update_shown = True
+            self._update_dismissed = False
+            self.wake()
+            return
+
+        if showing and self.root.active_component.status.phase != COMPLETE:
+            self.root.close_update()
+            self._update_shown = False
+        elif (
+            showing
+            and self._complete_since is not None
+            and monotonic() - self._complete_since > self.UPDATE_COMPLETE_SECONDS
+        ):
+            self.root.close_update()
+            self._update_shown = False
+
+        if self._update_quiet_since is None:
+            self._update_quiet_since = monotonic()
+        elif monotonic() - self._update_quiet_since > self.UPDATE_QUIET_SECONDS:
+            self._update_dismissed = False
 
     def _keep_sign_in_awake(self):
         if not self.root.showing_wifi_sign_in or self.user_has_control:

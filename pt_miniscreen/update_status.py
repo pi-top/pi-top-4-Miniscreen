@@ -1,8 +1,626 @@
+import glob
+import gzip
+import logging
 import os
+import re
+import statistics
+import subprocess
+import time
+from dataclasses import dataclass, replace
+from datetime import datetime
+from threading import Lock
+from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 # pt-os-update-monitor writes this while it holds off a shutdown for an update
 UPDATE_HOLD_FILE = "/run/systemd/system/poweroff.target.d/reboot-guard.conf"
+UU_LOG = "/var/log/unattended-upgrades/unattended-upgrades.log"
+UU_PROGRESS_FILE = "/run/unattended-upgrades.progress"
+DPKG_LOG = "/var/log/dpkg.log"
+DPKG_LOGS = "/var/log/dpkg.log*"
+ARCHIVES_DIR = "/var/cache/apt/archives"
+REBOOT_REQUIRED_FILE = "/run/reboot-required"
+PROC_DIR = "/proc"
+
+IDLE = "idle"
+DOWNLOADING = "downloading"
+PLANNING = "planning"
+INSTALLING = "installing"
+UPDATING = "updating"
+COMPLETE = "complete"
+
+# how long "Update complete" counts as news after unattended-upgrades finishes
+COMPLETE_WINDOW = 120
+
+# planning time shares measured on full catch-ups: per-package check, a silent
+# gap, the conffile check, then the black/whitelist check
+PLAN_SHARES = (36.0, 24.0, 1.5, 38.5)
+PLAN_GAP_PER_CHECK_SECOND = 0.65
+# checks come at least every 2 s, so a longer pause means that pass is over
+PLAN_CHECKS_OVER_AFTER = 10
+# the monitor sets the hold a few seconds after unattended-upgrades starts
+RUN_MATCHES_HOLD = 300
+
+DEFAULT_STEP_SECONDS = 1.0
+SEED_SECONDS = {
+    "initramfs-tools": {"unpack": 1.0, "configure": 1.0, "trigger": 60.0},
+    "kernel": {"unpack": 5.0, "configure": 25.0},
+    "headers": {"unpack": 10.0, "configure": 1.0},
+}
+STOP_MARKERS = (
+    "Installing the upgrades failed",
+    "SIGTERM received",
+    "Upgrade was interrupted",
+)
+RESTART_PACKAGES = re.compile(r"^(linux-image-|raspi-firmware$|raspberrypi-kernel$)")
 
 
 def is_updating() -> bool:
     return os.path.exists(UPDATE_HOLD_FILE)
+
+
+@dataclass(frozen=True)
+class UpdateStatus:
+    phase: str = IDLE
+    percent: Optional[int] = None
+    restart_required: bool = False
+    run_id: Optional[float] = None
+
+    @property
+    def busy(self) -> bool:
+        return self.phase in (DOWNLOADING, PLANNING, INSTALLING, UPDATING)
+
+    @property
+    def short_text(self) -> str:
+        label = {
+            DOWNLOADING: "Downloading",
+            PLANNING: "Planning",
+            INSTALLING: "Installing",
+        }.get(self.phase)
+        if label is None:
+            return "Updating..."
+        if self.percent is None:
+            return f"{label}..."
+        return f"{label} {self.percent}%"
+
+
+def _parse_time(text: str, fmt: str) -> Optional[float]:
+    try:
+        return datetime.strptime(text, fmt).timestamp()
+    except ValueError:
+        return None
+
+
+def _mtime(path: str) -> Optional[float]:
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return None
+
+
+def _processes() -> List[Tuple[float, List[str]]]:
+    """(start time, argv) of every running process."""
+    try:
+        with open(f"{PROC_DIR}/stat") as f:
+            boot = next(
+                float(line.split()[1]) for line in f if line.startswith("btime")
+            )
+        ticks = os.sysconf("SC_CLK_TCK")
+    except Exception:
+        boot, ticks = 0.0, 100
+
+    found = []
+    for pid in os.listdir(PROC_DIR):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"{PROC_DIR}/{pid}/cmdline", "rb") as f:
+                argv = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+            with open(f"{PROC_DIR}/{pid}/stat") as f:
+                start = boot + int(f.read().rsplit(")", 1)[1].split()[19]) / ticks
+        except (OSError, IndexError, ValueError):
+            continue
+        if argv:
+            found.append((start, argv))
+    return found
+
+
+def _is_uu(argv: List[str]) -> bool:
+    return any(os.path.basename(a) == "unattended-upgrade" for a in argv[:2])
+
+
+def _is_apt(argv: List[str]) -> bool:
+    return os.path.basename(argv[0]) in ("apt-get", "apt", "dpkg")
+
+
+def _is_apt_download(argv: List[str]) -> bool:
+    return os.path.basename(argv[0]) == "apt-get" and (
+        "-d" in argv or "--download-only" in argv
+    )
+
+
+SIZE_UNITS = {"B": 1, "kB": 1e3, "MB": 1e6, "GB": 1e9}
+NEED_TO_GET = re.compile(r"Need to get ([\d.,]+) (B|kB|MB|GB)")
+
+
+def download_total(since: float) -> Optional[float]:
+    """Bytes the running download step said it needs, from its journal."""
+    try:
+        out = subprocess.run(
+            [
+                "journalctl",
+                "-u",
+                "apt-daily.service",
+                "--since",
+                f"@{int(since)}",
+                "-o",
+                "cat",
+                "--no-pager",
+                "-q",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        ).stdout
+    except Exception as e:
+        logger.debug(f"Couldn't read the download size: {e}")
+        return None
+    matches = NEED_TO_GET.findall(out)
+    if not matches:
+        return None
+    number, unit = matches[-1]
+    return float(number.replace(",", "")) * SIZE_UNITS[unit]
+
+
+def downloaded_bytes(since: float) -> float:
+    total = 0.0
+    for path in glob.glob(f"{ARCHIVES_DIR}/partial/*") + glob.glob(
+        f"{ARCHIVES_DIR}/*.deb"
+    ):
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        # apt keeps the server's date as mtime; ctime is when it arrived here
+        if "/partial/" in path or st.st_ctime >= since:
+            total += st.st_size
+    return total
+
+
+@dataclass
+class UURun:
+    start: float
+    lines: List[str]
+
+    def times_of(self, marker: str) -> List[float]:
+        found = []
+        for line in self.lines:
+            if marker in line:
+                t = _parse_time(line[:19], "%Y-%m-%d %H:%M:%S")
+                if t is not None:
+                    found.append(t)
+        return found
+
+    def first(self, marker: str) -> Optional[str]:
+        return next((line for line in self.lines if marker in line), None)
+
+    @property
+    def planned(self) -> List[str]:
+        line = self.first("Packages that will be upgraded:")
+        return line.split("upgraded:", 1)[1].split() if line else []
+
+    @property
+    def plan_end(self) -> Optional[float]:
+        times = self.times_of("Packages that will be upgraded:")
+        return times[0] if times else None
+
+    @property
+    def stopped(self) -> bool:
+        return any(marker in line for line in self.lines for marker in STOP_MARKERS)
+
+    @property
+    def last_time(self) -> Optional[float]:
+        for line in reversed(self.lines):
+            t = _parse_time(line[:19], "%Y-%m-%d %H:%M:%S")
+            if t is not None:
+                return t
+        return None
+
+
+_uu_cache: Dict[str, Any] = {"key": None, "run": None}
+
+
+def last_uu_run() -> Optional[UURun]:
+    try:
+        st = os.stat(UU_LOG)
+        key = (st.st_mtime, st.st_size)
+        if _uu_cache["key"] == key:
+            return _uu_cache["run"]
+        with open(UU_LOG, errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    _uu_cache.update({"key": key, "run": _parse_last_run(lines)})
+    return _uu_cache["run"]
+
+
+def _parse_last_run(lines: List[str]) -> Optional[UURun]:
+    starts = [
+        i
+        for i, line in enumerate(lines)
+        if "Starting unattended upgrades script" in line
+    ]
+    if not starts:
+        return None
+    run = lines[starts[-1] :]
+    start = _parse_time(run[0][:19], "%Y-%m-%d %H:%M:%S")
+    return UURun(start=start, lines=run) if start is not None else None
+
+
+def planning_percent(
+    run: UURun, upgradable: Optional[int], now: float
+) -> Optional[int]:
+    checks = run.times_of(" DEBUG Checking: ")
+    conffiles = run.times_of("check_conffile_prompt")
+    lists = run.times_of("Checking the black and whitelist")
+    check_share, gap_share, conffile_share, list_share = PLAN_SHARES
+    checks_over = bool(checks) and (
+        bool(conffiles or lists)
+        or now - checks[-1] > PLAN_CHECKS_OVER_AFTER
+        or (upgradable is not None and len(checks) >= upgradable)
+    )
+    if checks_over:
+        n = len(checks)
+    elif upgradable:
+        n = max(upgradable, len(checks))
+    else:
+        return None
+
+    if lists:
+        done = check_share + gap_share + conffile_share
+        done += list_share * min(1.0, len(lists) / n)
+    elif conffiles:
+        done = check_share + gap_share + conffile_share * min(1.0, len(conffiles) / n)
+    elif checks_over:
+        gap = PLAN_GAP_PER_CHECK_SECOND * max(1.0, checks[-1] - run.start)
+        done = check_share + gap_share * min(1.0, (now - checks[-1]) / gap)
+    else:
+        done = check_share * len(checks) / n
+    return int(min(99.0, done))
+
+
+DPKG_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (\S+) (\S+)(?: (\S+))?")
+UNPACK_STATES = ("half-installed", "unpacked")
+
+
+def _dpkg_lines(paths: List[str]) -> List[Tuple[float, str, str, str]]:
+    """(time, kind, package, state) for each line, oldest file first."""
+
+    def age(path):
+        match = re.search(r"\.(\d+)(\.gz)?$", path)
+        return -int(match.group(1)) if match else 0
+
+    parsed = []
+    for path in sorted(paths, key=age):
+        try:
+            opener = gzip.open if path.endswith(".gz") else open
+            with opener(path, "rt", errors="replace") as f:
+                content = f.read().splitlines()
+        except OSError:
+            continue
+        for line in content:
+            match = DPKG_LINE.match(line)
+            if not match:
+                continue
+            t = _parse_time(match.group(1), "%Y-%m-%d %H:%M:%S")
+            if t is None:
+                continue
+            kind, first, second = match.group(2), match.group(3), match.group(4)
+            if kind == "conffile":
+                continue
+            if kind == "status":
+                package, state = (second or "").split(":")[0], first
+            else:
+                package, state = first.split(":")[0], kind
+            parsed.append((t, kind, package, state))
+    return parsed
+
+
+PHASES = ("unpack", "configure", "trigger")
+TRIGGER_MARKERS = ("triggers-pending", "triggers-awaited")
+DONE_STATES = ("installed", "not-installed", "config-files")
+
+
+def _no_time():
+    return {phase: 0.0 for phase in PHASES}
+
+
+def _walk(lines):
+    """Yield (line, package doing the work, its phase, seconds until the next line)."""
+    phase_of: Dict[str, str] = {}
+    active = None
+    for line, nxt in zip(lines, lines[1:] + [None]):
+        t, kind, package, state = line
+        if kind == "startup":
+            phase_of, active = {}, None
+            yield line, None, None, 0.0
+            continue
+        if kind in ("install", "upgrade"):
+            phase_of[package] = "unpack"
+        elif kind in ("configure", "remove", "purge"):
+            phase_of[package] = "configure"
+        elif kind == "trigproc":
+            phase_of[package] = "trigger"
+        if state not in TRIGGER_MARKERS and package:
+            active = package
+            phase_of.setdefault(
+                package, "unpack" if state in UNPACK_STATES else "configure"
+            )
+        seconds = 0.0
+        if nxt is not None and nxt[1] != "startup":
+            seconds = nxt[0] - t
+        yield line, active, phase_of.get(active), seconds
+
+
+@dataclass
+class History:
+    seconds: Dict[str, Dict[str, float]]
+    triggers: Dict[str, set]
+
+
+def package_history(lines) -> History:
+    triggers: Dict[str, set] = {}
+    active = None
+    for t, kind, package, state in lines:
+        if kind == "startup":
+            active = None
+        elif state in TRIGGER_MARKERS:
+            if active and active != package:
+                triggers.setdefault(active, set()).add(package)
+        elif package:
+            active = package
+    return History(package_durations(lines), triggers)
+
+
+def package_durations(lines) -> Dict[str, Dict[str, float]]:
+    """Seconds each phase of each package took, from the latest run that had it."""
+    durations: Dict[str, Dict[str, float]] = {}
+    run: Dict[str, Dict[str, float]] = {}
+
+    def keep(run):
+        for package, phases in run.items():
+            known = durations.setdefault(package, _no_time())
+            for phase, seconds in phases.items():
+                if seconds > 0:
+                    known[phase] = seconds
+
+    for line, package, phase, seconds in _walk(lines):
+        if line[1] == "startup":
+            keep(run)
+            run = {}
+        elif package and 0 <= seconds < 600:
+            run.setdefault(package, _no_time())[phase] += seconds
+    keep(run)
+    return durations
+
+
+class InstallEstimate:
+    def __init__(self, planned: List[str], history: History):
+        self.history = history.seconds
+        totals = [sum(p.values()) for p in self.history.values() if sum(p.values()) > 0]
+        self.default = statistics.median(totals) if totals else DEFAULT_STEP_SECONDS
+        self.expected: Dict[str, Dict[str, float]] = {}
+        self.placeholders: List[str] = []
+        for package in planned:
+            self.expected[package] = self.seconds(package)
+            if package.startswith("linux-image-rpi"):
+                self.placeholders.append("kernel")
+            elif package.startswith("linux-headers-rpi"):
+                self.placeholders.append("headers")
+        for package in planned:
+            for triggered in history.triggers.get(package, ()):
+                self._expect(triggered, "trigproc", "")
+        if any(p.startswith(("linux-image", "initramfs-tools")) for p in planned):
+            self._expect("initramfs-tools", "trigproc", "")
+            self.expected["initramfs-tools"]["trigger"] = self.seconds(
+                "initramfs-tools"
+            )["trigger"]
+
+    def seconds(self, package: str) -> Dict[str, float]:
+        for prefix, seed in (
+            ("initramfs-tools", "initramfs-tools"),
+            ("linux-image-", "kernel"),
+            ("linux-headers-", "headers"),
+        ):
+            if package == prefix or (
+                prefix.endswith("-") and package.startswith(prefix)
+            ):
+                seeded = {**_no_time(), **SEED_SECONDS[seed]}
+                known = self.history.get(package, {})
+                seconds = {p: known.get(p) or seeded[p] for p in PHASES}
+                if seed == "initramfs-tools":
+                    rebuild = max(known.get("configure", 0), known.get("trigger", 0))
+                    seconds["configure"] = 0.0
+                    seconds["trigger"] = rebuild or seeded["trigger"]
+                return seconds
+        if package in self.history:
+            return dict(self.history[package])
+        return {**_no_time(), "unpack": self.default / 2, "configure": self.default / 2}
+
+    def _expect(self, package: str, kind: str, state: str):
+        if package in self.expected:
+            return
+        if package.startswith("linux-image-") and "kernel" in self.placeholders:
+            self.placeholders.remove("kernel")
+        elif package.startswith("linux-headers-") and "headers" in self.placeholders:
+            self.placeholders.remove("headers")
+        seconds = self.seconds(package)
+        if kind == "trigproc" or state in TRIGGER_MARKERS:
+            seconds = {**_no_time(), "trigger": seconds["trigger"]}
+        self.expected[package] = seconds
+
+    def percent(self, lines, now: float) -> int:
+        finished: Dict[str, set] = {}
+        current = None
+        for line, package, phase, _ in _walk(lines):
+            t, kind, name, state = line
+            if kind == "startup" or not name:
+                continue
+            self._expect(name, kind, state)
+            done = finished.setdefault(name, set())
+            if state == "unpacked" or kind == "configure":
+                done.add("unpack")
+            if state in DONE_STATES:
+                done.update(PHASES)
+            elif state in TRIGGER_MARKERS:
+                done.discard("trigger")
+            if package:
+                current = (t, package, phase)
+
+        total = sum(sum(p.values()) for p in self.expected.values())
+        total += sum(sum(SEED_SECONDS[p].values()) for p in self.placeholders)
+        credited = sum(
+            self.expected[name][phase]
+            for name, phases in finished.items()
+            for phase in phases
+        )
+        if current is not None:
+            t, package, phase = current
+            if phase not in finished.get(package, ()):
+                credited += min(max(0.0, now - t), self.expected[package][phase])
+
+        if total <= 0:
+            return 0
+        return int(min(99.0, 100.0 * credited / total))
+
+
+class UpdateTracker:
+    """Works out what the automatic update is doing from the files it leaves."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._status = UpdateStatus()
+        self._download = None
+        self._upgradable = None
+        self._install = None
+        self._shown = {}
+        self._completed_run = None
+
+    @property
+    def status(self) -> UpdateStatus:
+        with self._lock:
+            return self._status
+
+    def poll(self, now: Optional[float] = None) -> UpdateStatus:
+        now = time.time() if now is None else now
+        try:
+            status = self._compute(now)
+        except Exception as e:
+            logger.error(f"Couldn't read the update status: {e}")
+            status = UpdateStatus(UPDATING if is_updating() else IDLE)
+
+        # a percentage never goes backwards within a phase
+        if status.percent is not None:
+            best = max(self._shown.get(status.phase, 0), status.percent)
+            self._shown = {status.phase: best}
+            status = replace(status, percent=best)
+        elif not status.busy:
+            self._shown = {}
+
+        with self._lock:
+            self._status = status
+        return status
+
+    def _compute(self, now: float) -> UpdateStatus:
+        processes = _processes()
+        uu = [(start, argv) for start, argv in processes if _is_uu(argv)]
+        apt = [(start, argv) for start, argv in processes if _is_apt(argv)]
+        hold_since = _mtime(UPDATE_HOLD_FILE)
+
+        if hold_since is not None and any("--download-only" not in a for _, a in uu):
+            return self._install_step(hold_since, now)
+        if hold_since is not None and apt:
+            return UpdateStatus(UPDATING)
+
+        self._install = None
+        self._upgradable = None
+        downloads = [start for start, argv in apt if _is_apt_download(argv)]
+        if downloads:
+            return self._download_step(min(downloads))
+        self._download = None
+        if uu:
+            run = last_uu_run()
+            if run and run.times_of(" DEBUG Checking: "):
+                return UpdateStatus(DOWNLOADING)
+            return UpdateStatus()
+        return self._completion(now)
+
+    def _download_step(self, since: float) -> UpdateStatus:
+        if self._download is None or self._download[0] != since:
+            self._download = (since, None)
+        total = self._download[1]
+        if total is None:
+            total = download_total(since)
+            self._download = (since, total)
+        if not total:
+            return UpdateStatus()
+        return UpdateStatus(
+            DOWNLOADING, int(min(99.0, 100.0 * downloaded_bytes(since) / total))
+        )
+
+    def _install_step(self, hold_since: float, now: float) -> UpdateStatus:
+        run = last_uu_run()
+        if run is None or run.start < hold_since - RUN_MATCHES_HOLD:
+            return UpdateStatus(UPDATING)
+        progress_at = _mtime(UU_PROGRESS_FILE)
+        installing = (
+            run.planned and progress_at is not None and progress_at >= run.start
+        )
+        if not installing:
+            if self._upgradable is None:
+                self._upgradable = count_upgradable()
+            return UpdateStatus(PLANNING, planning_percent(run, self._upgradable, now))
+
+        if self._install is None or self._install[0] != run.start:
+            history = package_history(_dpkg_lines(glob.glob(DPKG_LOGS)))
+            self._install = (run.start, InstallEstimate(run.planned, history))
+        since = run.plan_end or run.start
+        lines = [line for line in _dpkg_lines([DPKG_LOG]) if line[0] >= since]
+        return UpdateStatus(INSTALLING, self._install[1].percent(lines, now))
+
+    def _completion(self, now: float) -> UpdateStatus:
+        run = last_uu_run()
+        if run is None or not run.planned or run.stopped or run.last_time is None:
+            return UpdateStatus()
+        progress_at = _mtime(UU_PROGRESS_FILE)
+        if progress_at is None or progress_at < run.start:
+            return UpdateStatus()
+        if now - run.last_time > COMPLETE_WINDOW:
+            return UpdateStatus()
+        installed = [
+            package
+            for t, kind, package, state in _dpkg_lines([DPKG_LOG])
+            if t >= run.start and state == "installed"
+        ]
+        restart = os.path.exists(REBOOT_REQUIRED_FILE) or any(
+            RESTART_PACKAGES.match(p) for p in installed
+        )
+        return UpdateStatus(COMPLETE, restart_required=restart, run_id=run.start)
+
+
+def count_upgradable() -> Optional[int]:
+    try:
+        out = subprocess.run(
+            ["apt", "list", "--upgradable"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        ).stdout
+    except Exception as e:
+        logger.debug(f"Couldn't count upgradable packages: {e}")
+        return None
+    return sum(1 for line in out.splitlines() if "[upgradable from:" in line)
+
+
+tracker = UpdateTracker()

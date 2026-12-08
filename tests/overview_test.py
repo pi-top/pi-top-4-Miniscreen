@@ -67,15 +67,19 @@ def test_overview_network(miniscreen, snapshot, internal_ip):
 
 
 def test_overview_shows_an_update_in_place_of_the_ip(
-    miniscreen, snapshot, internal_ip, mocker
+    miniscreen, snapshot, internal_ip, update_tracker
 ):
+    from pt_miniscreen.update_status import PLANNING, UPDATING, UpdateStatus
+
     internal_ip("192.168.192.168")
-    updating = mocker.patch(
-        "pt_miniscreen.pages.root.overview.is_updating", return_value=True
-    )
+    update_tracker.status = UpdateStatus(UPDATING)
     sleep(4.5)
     snapshot.assert_match(miniscreen.device.display_image, "updating.png")
 
-    updating.return_value = False
+    update_tracker.status = UpdateStatus(PLANNING)
+    sleep(4.5)
+    snapshot.assert_match(miniscreen.device.display_image, "planning.png")
+
+    update_tracker.status = UpdateStatus()
     sleep(4.5)
     snapshot.assert_match(miniscreen.device.display_image, "update-finished.png")

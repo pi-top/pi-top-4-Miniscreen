@@ -29,6 +29,7 @@ from pt_miniscreen.pages.root.projects import (
 )
 from pt_miniscreen.pages.root.screensaver import StarfieldScreensaver
 from pt_miniscreen.pages.root.settings_menu import SettingsMenuPage
+from pt_miniscreen.pages.root.update_popup import UpdatePopup
 from pt_miniscreen.pages.root.wifi_sign_in import WifiSignInPopup
 from pt_miniscreen.pages.root.system_menu import SystemMenuPage
 from pt_miniscreen.utils import ButtonEvents, get_image_file_path
@@ -137,7 +138,7 @@ class RootComponent(Component):
         if isinstance(self.active_component, HasGutterIcons):
 
             def top_gutter_icon():
-                if self.stack.active_index != 0:
+                if self.stack.active_index != 0 and not self.showing_update:
                     return get_image_file_path("gutter/left_arrow.png")
                 return self.active_component.top_gutter_icon()
 
@@ -240,6 +241,30 @@ class RootComponent(Component):
 
     def close_wifi_sign_in(self):
         if self.showing_wifi_sign_in:
+            self.stack.pop()
+            self._set_gutter_icons()
+
+    @property
+    def showing_update(self):
+        return isinstance(self.active_component, UpdatePopup)
+
+    def show_update(self, status):
+        """Shows or refreshes the update screen; False if the miniscreen is busy."""
+        if not self.showing_update:
+            if (
+                self.is_project_page
+                or self.showing_wifi_sign_in
+                or self.stack.state["active_transition"] is not None
+            ):
+                return False
+            self.stack.push(UpdatePopup)
+            self._set_gutter_icons()
+        if self.showing_update:
+            self.active_component.show(status)
+        return self.showing_update
+
+    def close_update(self):
+        if self.showing_update:
             self.stack.pop()
             self._set_gutter_icons()
 
