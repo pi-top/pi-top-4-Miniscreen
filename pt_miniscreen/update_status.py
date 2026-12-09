@@ -1,4 +1,5 @@
 import glob
+import json
 import gzip
 import logging
 import os
@@ -22,8 +23,9 @@ DPKG_LOG = "/var/log/dpkg.log"
 DPKG_LOGS = "/var/log/dpkg.log*"
 ARCHIVES_DIR = "/var/cache/apt/archives"
 REBOOT_REQUIRED_FILE = "/run/reboot-required"
-# the last completion shown; in /run, as a reboot needs no reminder
-SHOWN_FILE = "/run/pt-miniscreen-update-shown"
+# the last completion shown and one waiting to be; in /run, as a reboot
+# needs no reminder
+COMPLETIONS_FILE = "/run/pt-miniscreen-update.json"
 PROC_DIR = "/proc"
 
 IDLE = "idle"
@@ -740,20 +742,45 @@ class UpdateTracker:
         return UpdateStatus(COMPLETE, restart_required=restart, run_id=run.start)
 
 
-def read_shown_run() -> Optional[float]:
+def read_completions() -> Tuple[Optional[float], Optional[UpdateStatus]]:
     try:
-        with open(SHOWN_FILE) as f:
-            return float(f.read())
+        with open(COMPLETIONS_FILE) as f:
+            saved = json.load(f)
+        shown = saved["shown"]
+        pending = saved["pending"]
+        return (
+            None if shown is None else float(shown),
+            (
+                None
+                if pending is None
+                else UpdateStatus(
+                    COMPLETE,
+                    restart_required=bool(pending["restart_required"]),
+                    run_id=float(pending["run_id"]),
+                )
+            ),
+        )
     except Exception:
-        return None
+        return None, None
 
 
-def save_shown_run(run_id: Optional[float]) -> None:
+def save_completions(shown: Optional[float], pending: Optional[UpdateStatus]) -> None:
+    saved = {
+        "shown": shown,
+        "pending": (
+            None
+            if pending is None
+            else {
+                "run_id": pending.run_id,
+                "restart_required": pending.restart_required,
+            }
+        ),
+    }
     try:
-        with open(SHOWN_FILE, "w") as f:
-            f.write(repr(run_id))
+        with open(COMPLETIONS_FILE, "w") as f:
+            json.dump(saved, f)
     except Exception as e:
-        logger.error(f"Couldn't save the update shown: {e}")
+        logger.error(f"Couldn't save the update completions: {e}")
 
 
 def count_upgradable() -> Optional[int]:

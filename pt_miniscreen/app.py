@@ -14,7 +14,7 @@ from .network_status import needs_sign_in
 from .pages.root.wifi_sign_in import stop_hotspot_if_started
 from .root import RootComponent
 from . import update_status
-from .update_status import COMPLETE, DOWNLOADING, INSTALLING
+from .update_status import COMPLETE, DOWNLOADING, INSTALLING, STEPS
 
 logger = logging.getLogger(__name__)
 
@@ -106,8 +106,7 @@ class App(BaseApp):
         Thread(target=self._watch_wifi_sign_in, daemon=True).start()
 
         self._last_button_at = None
-        self._completed_run = update_status.read_shown_run()
-        self._pending_complete = None
+        self._completed_run, self._pending_complete = update_status.read_completions()
         self._complete_since = None
         self._update_visible_since = None
         self._update_woken = False
@@ -152,10 +151,11 @@ class App(BaseApp):
         return handler
 
     def wake(self):
+        # timers first, so one firing now can't undo the wake
+        self.restart_dimming_timer()
         if self.root.is_screensaver_running:
             self.root.stop_screensaver()
         self.brighten()
-        self.restart_dimming_timer()
 
     def _watch_wifi_sign_in(self):
         while not self._sign_in_stop.wait(self.WIFI_SIGN_IN_POLL):
@@ -212,14 +212,17 @@ class App(BaseApp):
             restart = status.restart_required or bool(
                 pending and pending.restart_required
             )
-            pending = self._pending_complete = replace(status, restart_required=restart)
+            pending = replace(status, restart_required=restart)
+            if pending != self._pending_complete:
+                self._pending_complete = pending
+                update_status.save_completions(self._completed_run, pending)
         if pending is not None and not status.busy:
             if self._buttons_in_use() or self.user_has_control:
                 return
             if self.root.show_update_complete(pending.restart_required):
                 self._completed_run = pending.run_id
-                update_status.save_shown_run(pending.run_id)
                 self._pending_complete = None
+                update_status.save_completions(pending.run_id, None)
                 self._complete_since = monotonic()
                 self.wake()
             return
@@ -253,11 +256,11 @@ class App(BaseApp):
         except RuntimeError as e:
             logger.error(f"Error resetting miniscreen: {e}")
 
+        self.restart_dimming_timer()
         if self.root.is_screensaver_running:
             self.root.stop_screensaver()
 
         self.brighten()
-        self.restart_dimming_timer()
         self.display()
 
     def display(self):
@@ -294,6 +297,7 @@ class App(BaseApp):
             self.screensaver_timer.start()
 
     def _screensaver_due(self):
+        # drawing stays outside the lock: a failed draw stops the app, which takes it
         with self._timer_lock:
             # a press can cancel the timer just as it fires
             if self.screensaver_timer is not current_thread():
@@ -301,13 +305,22 @@ class App(BaseApp):
             if self._keep_update_visible():
                 self.start_screensaver_timer()  # look again later
                 return
-            self.root.start_screensaver()
+        root = self.root
+        if root is None:
+            return
+        root.start_screensaver()
+        # a press that came meanwhile may have checked before the start
+        if self._timer_replaced(self.screensaver_timer):
+            root.stop_screensaver()
+
+    def _timer_replaced(self, timer):
+        return timer is not current_thread() and not self.user_has_control
 
     def _keep_update_visible(self):
         if (
             self.root is None
             or self.user_has_control
-            or not update_status.tracker.status.busy
+            or update_status.tracker.status.phase not in STEPS
         ):
             self._update_visible_since = None
             return False
@@ -320,8 +333,10 @@ class App(BaseApp):
             with self._timer_lock:
                 if self.dimming_timer is not current_thread():
                     return
-                self.dim()
                 self.start_screensaver_timer()
+            self.dim()
+            if self._timer_replaced(self.dimming_timer):
+                self.brighten()
 
         with self._timer_lock:
             self.dimming_timer = Timer(

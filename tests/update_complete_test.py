@@ -266,7 +266,7 @@ def test_a_completion_already_shown_isnt_shown_after_a_service_restart(
     sleep(1)
     assert not again.root.showing_update_complete
     again.stop()
-    assert update_status.read_shown_run() == 12.0
+    assert update_status.read_completions() == (12.0, None)
 
 
 def test_a_cancelled_timer_that_still_fires_does_nothing(app):
@@ -280,3 +280,95 @@ def test_a_cancelled_timer_that_still_fires_does_nothing(app):
     assert not app.root.is_screensaver_running
     assert not app.dimmed
     assert app.screensaver_timer is None
+
+
+def test_a_missed_restart_prompt_survives_a_service_restart(mocker, update_tracker):
+    from pt_miniscreen.update_status import COMPLETE, UpdateStatus
+
+    setup_app(mocker)
+    from pt_miniscreen.app import App
+
+    mocker.patch.object(App, "UPDATE_POLL", 0.5)
+    mocker.patch.object(App, "user_has_control", new=True)
+    update_tracker.status = UpdateStatus(COMPLETE, restart_required=True, run_id=14.0)
+    first = App()
+    first.start()
+    sleep(1)
+    first.stop()
+
+    # back after the tracker's window, and the project has finished
+    update_tracker.status = UpdateStatus()
+    mocker.patch.object(App, "user_has_control", new=False)
+    again = App()
+    again.start()
+    sleep(1)
+    assert again.root.showing_update_complete
+    assert again.root.active_component.restart_required
+    again.stop()
+
+
+def test_a_restart_needed_later_replaces_a_continue_popup(app, update_tracker):
+    from pt_miniscreen.update_status import COMPLETE, UpdateStatus
+
+    update_tracker.status = UpdateStatus(COMPLETE, run_id=15.0)
+    sleep(1)
+    assert not app.root.active_component.restart_required
+    update_tracker.status = UpdateStatus(COMPLETE, restart_required=True, run_id=16.0)
+    sleep(2.5)
+    assert app.root.showing_update_complete
+    assert app.root.active_component.restart_required
+
+
+def test_updating_without_progress_lets_the_screensaver_start(
+    app_with_short_timeouts, update_tracker
+):
+    from pt_miniscreen.update_status import UPDATING, UpdateStatus
+
+    # as when the update monitor's shutdown hold is left behind
+    update_tracker.status = UpdateStatus(UPDATING)
+    sleep(3.5)
+    assert app_with_short_timeouts.root.is_screensaver_running
+
+
+def test_timers_draw_without_holding_their_lock(app, mocker):
+    from threading import Thread
+
+    free = []
+
+    def lock_is_free():
+        # a failed draw stops the app, and stopping takes the lock
+        def try_lock():
+            got = app._timer_lock.acquire(timeout=1)
+            free.append(got)
+            if got:
+                app._timer_lock.release()
+
+        t = Thread(target=try_lock)
+        t.start()
+        t.join()
+
+    mocker.patch.object(app.root, "start_screensaver", side_effect=lock_is_free)
+    mocker.patch.object(app, "dim", side_effect=lock_is_free)
+    app.restart_dimming_timer()
+    dimming = app.dimming_timer
+    mocker.patch("pt_miniscreen.app.current_thread", return_value=dimming)
+    dimming.function()
+    saver = app.screensaver_timer
+    mocker.patch("pt_miniscreen.app.current_thread", return_value=saver)
+    saver.function()
+    app.stop_timers()
+    assert free == [True, True]
+
+
+def test_a_press_while_the_timer_dims_leaves_the_screen_bright(app, mocker):
+    def pressed_meanwhile():
+        app.miniscreen.contrast(0)
+        app.dimmed = True
+        app.restart_dimming_timer()
+
+    mocker.patch.object(app, "dim", side_effect=pressed_meanwhile)
+    app.restart_dimming_timer()
+    timer = app.dimming_timer
+    mocker.patch("pt_miniscreen.app.current_thread", return_value=timer)
+    timer.function()
+    assert not app.dimmed

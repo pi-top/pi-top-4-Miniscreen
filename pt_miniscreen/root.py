@@ -256,7 +256,10 @@ class RootComponent(Component):
     def show_update_complete(self, restart_required):
         """Says the update finished; False if the miniscreen is busy."""
         if self.showing_update_complete:
-            return True
+            if self.active_component.restart_required or not restart_required:
+                return True
+            # a later update needs the restart this popup doesn't ask for
+            self.stack.pop()
         if (
             self.is_project_page
             or self.showing_wifi_sign_in

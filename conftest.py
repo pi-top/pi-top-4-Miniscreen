@@ -147,7 +147,9 @@ class FakeUpdateTracker:
 def update_tracker(mocker, tmp_path):
     tracker = FakeUpdateTracker()
     mocker.patch("pt_miniscreen.update_status.tracker", tracker)
-    mocker.patch("pt_miniscreen.update_status.SHOWN_FILE", str(tmp_path / "shown"))
+    mocker.patch(
+        "pt_miniscreen.update_status.COMPLETIONS_FILE", str(tmp_path / "completions")
+    )
     return tracker
 
 
