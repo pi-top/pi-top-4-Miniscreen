@@ -1,5 +1,6 @@
 import logging
 from functools import lru_cache
+from math import ceil
 
 import PIL.Image
 import PIL.ImageDraw
@@ -35,7 +36,8 @@ def get_text_size(text, font):
     )
     extra = 0
     if buttons:
-        extra = buttons * (_button(font)[1] - draw.textlength("O", font=font))
+        # whole pixels: scrolling text steps through the width with range()
+        extra = ceil(buttons * (_button(font)[1] - draw.textlength("O", font=font)))
     return (
         bounding_box[2] - bounding_box[0] + extra,
         bounding_box[3] - bounding_box[1],

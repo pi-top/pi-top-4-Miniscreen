@@ -1,3 +1,4 @@
+import glob
 import os
 from time import time
 
@@ -302,3 +303,166 @@ def test_tracker_keeps_the_step_through_the_gap_before_preparing(device):
     device.processes = []
     assert tracker.poll(now=device.start + 72).phase == DOWNLOADING
     assert tracker.poll(now=device.start + 80) == UpdateStatus()
+
+
+def test_processes_lists_only_update_processes(mocker, tmp_path):
+    def add(pid, argv, start_ticks=500):
+        (tmp_path / str(pid)).mkdir()
+        (tmp_path / str(pid) / "cmdline").write_bytes(
+            b"\0".join(a.encode() for a in argv) + b"\0"
+        )
+        fields = ["S"] + ["0"] * 18 + [str(start_ticks)] + ["0"] * 30
+        (tmp_path / str(pid) / "stat").write_text(f"{pid} (a b) " + " ".join(fields))
+
+    (tmp_path / "stat").write_text("cpu 1 2 3\nbtime 1000\n")
+    add(1, ["/sbin/init"])
+    add(2, ["/usr/bin/python3", "/usr/bin/unattended-upgrade", "-d"])
+    add(3, ["/usr/bin/apt-get", "-d", "dist-upgrade"])
+    add(4, ["/bin/sh", "/usr/lib/apt/apt.systemd.daily", "install"])
+    add(5, ["/usr/bin/python3", "/usr/share/unattended-upgrades/upgrade-shutdown"])
+    (tmp_path / "6").mkdir()  # kernel thread: empty cmdline
+    (tmp_path / "6" / "cmdline").write_bytes(b"")
+    (tmp_path / "7").mkdir()  # exited between listing and reading
+    mocker.patch.object(update_status, "PROC_DIR", str(tmp_path))
+    mocker.patch.object(update_status.os, "sysconf", return_value=100)
+
+    found = sorted(update_status._processes(), key=lambda p: p[1])
+    assert [argv[:2] for _, argv in found] == [
+        ["/bin/sh", "/usr/lib/apt/apt.systemd.daily"],
+        ["/usr/bin/apt-get", "-d"],
+        ["/usr/bin/python3", "/usr/bin/unattended-upgrade"],
+    ]
+    assert {start for start, _ in found} == {1005.0}
+
+
+def test_dpkg_lines_since_skips_older_lines(tmp_path):
+    log = tmp_path / "dpkg.log"
+    stamp = lambda t: update_status.time.strftime(  # noqa: E731
+        "%Y-%m-%d %H:%M:%S", update_status.time.localtime(t)
+    )
+    log.write_text(
+        f"{stamp(T0 - 60)} status installed old:armhf 1\n"
+        "not a dpkg line\n"
+        f"{stamp(T0)} status unpacked new:armhf 2\n"
+        f"{stamp(T0 + 5)} status installed new:armhf 2\n"
+    )
+    assert update_status._dpkg_lines([str(log)], T0) == [
+        (T0, "status", "new", "unpacked"),
+        (T0 + 5, "status", "new", "installed"),
+    ]
+    assert len(update_status._dpkg_lines([str(log)])) == 3
+
+
+def _installing(device, tracker):
+    device.processes = [
+        (device.start, ["/usr/bin/python3", "/usr/bin/unattended-upgrade", "-d"])
+    ]
+    device.touch("UPDATE_HOLD_FILE", 2)
+    device.uu(0, "INFO Starting unattended upgrades script")
+    device.uu(1, "DEBUG Checking: tool")
+    device.uu(20, "INFO Packages that will be upgraded: tool")
+    device.touch("UU_PROGRESS_FILE", 21)
+    device.dpkg(21, "startup archives unpack")
+    device.dpkg(21, "upgrade tool:arm64 1 2")
+    assert tracker.poll(now=device.start + 22).phase == INSTALLING
+
+
+def test_tracker_waits_for_the_hold_to_clear_before_saying_complete(device):
+    tracker = update_status.UpdateTracker()
+    _installing(device, tracker)
+    device.dpkg(25, "status installed tool:arm64 2")
+    device.uu(26, "INFO All upgrades installed")
+    device.processes = []
+
+    # the monitor still holds shutdown: a restart now would be refused
+    assert tracker.poll(now=device.start + 30).phase == INSTALLING
+    assert tracker.poll(now=device.start + 40).phase == INSTALLING
+
+    device.paths["UPDATE_HOLD_FILE"].unlink()
+    assert tracker.poll(now=device.start + 41).phase == update_status.COMPLETE
+
+
+def test_tracker_keeps_a_step_on_screen_for_a_minute_at_most(device):
+    tracker = update_status.UpdateTracker()
+    _installing(device, tracker)
+    device.uu(26, "INFO All upgrades installed")
+    # a monitor that never lets go of the hold
+    device.processes = []
+    assert tracker.poll(now=device.start + 60).phase == INSTALLING
+    assert tracker.poll(now=device.start + 90) == UpdateStatus()
+
+
+def test_download_size_look_up_is_retried_but_not_every_poll(device, mocker):
+    lookup = mocker.patch.object(update_status, "download_total", return_value=None)
+    tracker = update_status.UpdateTracker()
+    device.processes = [
+        (device.start, ["/usr/bin/apt-get", "-y", "-d", "dist-upgrade"])
+    ]
+    for seconds in (0, 2, 4):
+        assert tracker.poll(now=device.start + seconds) == UpdateStatus()
+    assert lookup.call_count == 1
+    tracker.poll(now=device.start + 11)
+    assert lookup.call_count == 2
+
+
+def test_upgradable_count_is_tried_once_a_pass(device, mocker):
+    count = mocker.patch.object(update_status, "count_upgradable", return_value=None)
+    tracker = update_status.UpdateTracker()
+    device.processes = [
+        (device.start, ["/usr/bin/python3", "/usr/bin/unattended-upgrade"])
+    ]
+    device.uu(0, "INFO Starting unattended upgrades script")
+    device.uu(1, "DEBUG Checking: pkg0")
+    for seconds in (2, 4, 6):
+        assert tracker.poll(now=device.start + seconds).phase == PLANNING
+    assert count.call_count == 1
+
+
+def test_a_quick_poll_runs_no_slow_look_ups(device, mocker):
+    size = mocker.patch.object(update_status, "download_total")
+    count = mocker.patch.object(update_status, "count_upgradable")
+    confold = mocker.patch.object(update_status, "uses_confold")
+
+    device.processes = [
+        (device.start, ["/usr/bin/apt-get", "-y", "-d", "dist-upgrade"])
+    ]
+    tracker = update_status.UpdateTracker()
+    assert tracker.poll(quick=True) == UpdateStatus(DOWNLOADING)
+
+    device.processes = [
+        (device.start, ["/usr/bin/python3", "/usr/bin/unattended-upgrade"])
+    ]
+    device.uu(0, "INFO Starting unattended upgrades script")
+    device.uu(1, "DEBUG Checking: pkg0")
+    tracker = update_status.UpdateTracker()
+    assert tracker.poll(now=device.start + 2, quick=True).phase == PLANNING
+
+    for look_up in (size, count, confold):
+        look_up.assert_not_called()
+
+
+def test_a_damaged_rotated_dpkg_log_is_skipped(device):
+    device.dpkg(0, "status installed tool:arm64 2")
+    (device.paths["DPKG_LOG"].parent / "dpkg.log.2.gz").write_bytes(
+        b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03+I-.\x01"  # cut off
+    )
+    lines = update_status._dpkg_lines(glob.glob(update_status.DPKG_LOGS))
+    assert [line[2] for line in lines] == ["tool"]
+
+
+@pytest.mark.parametrize(
+    "argv, expected",
+    [
+        (["/usr/bin/python3", "/usr/bin/unattended-upgrade", "-d"], True),
+        (["/usr/bin/python3.11", "/usr/bin/unattended-upgrade"], True),
+        (["/usr/bin/unattended-upgrade"], True),
+        (["less", "/usr/bin/unattended-upgrade"], False),
+        (
+            ["/usr/bin/python3", "/usr/share/unattended-upgrades/upgrade-shutdown"],
+            False,
+        ),
+        (["/usr/bin/python3"], False),
+    ],
+)
+def test_is_uu(argv, expected):
+    assert update_status._is_uu(argv) == expected

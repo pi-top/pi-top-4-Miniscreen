@@ -8,6 +8,7 @@ import subprocess
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import lru_cache
 from threading import Lock
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -32,10 +33,15 @@ COMPLETE = "complete"
 
 # how long "Update complete" counts as news after unattended-upgrades finishes
 COMPLETE_WINDOW = 120
-# a step stays on screen through the short gaps between steps: while apt's daily
-# script runs (before unattended-upgrade starts, and after it ends), or briefly
+# a step stays on screen through the short gaps between steps: briefly, or while
+# apt's daily script runs (before unattended-upgrade starts, and after it ends)
+# or the monitor still holds shutdown, but not for longer than the max
 BRIDGE_SECONDS = 5
+BRIDGE_MAX_SECONDS = 60
 STEPS = (DOWNLOADING, PLANNING, INSTALLING)
+
+# a failed look-up of the download size is tried again after this long
+DOWNLOAD_RETRY_SECONDS = 10
 
 # planning time shares measured on full catch-ups: per-package check, a silent
 # gap, the conffile check, then the black/whitelist check
@@ -102,6 +108,15 @@ def _parse_time(text: str, fmt: str) -> Optional[float]:
         return None
 
 
+LOG_TIME = "%Y-%m-%d %H:%M:%S"
+
+
+@lru_cache(maxsize=4096)
+def _log_time(text: str) -> Optional[float]:
+    # log lines share seconds, and strptime is most of the cost of a dpkg log
+    return _parse_time(text, LOG_TIME)
+
+
 def _mtime(path: str) -> Optional[float]:
     try:
         return os.stat(path).st_mtime
@@ -109,8 +124,16 @@ def _mtime(path: str) -> Optional[float]:
         return None
 
 
+def _is_update_process(argv: List[str]) -> bool:
+    return (
+        _is_uu(argv)
+        or _is_apt(argv)
+        or any(os.path.basename(a) == "apt.systemd.daily" for a in argv[:2])
+    )
+
+
 def _processes() -> List[Tuple[float, List[str]]]:
-    """(start time, argv) of every running process."""
+    """(start time, argv) of the running processes an update is made of."""
     try:
         with open(f"{PROC_DIR}/stat") as f:
             boot = next(
@@ -127,17 +150,25 @@ def _processes() -> List[Tuple[float, List[str]]]:
         try:
             with open(f"{PROC_DIR}/{pid}/cmdline", "rb") as f:
                 argv = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+            if not argv or not _is_update_process(argv):
+                continue
             with open(f"{PROC_DIR}/{pid}/stat") as f:
                 start = boot + int(f.read().rsplit(")", 1)[1].split()[19]) / ticks
         except (OSError, IndexError, ValueError):
             continue
-        if argv:
-            found.append((start, argv))
+        found.append((start, argv))
     return found
 
 
 def _is_uu(argv: List[str]) -> bool:
-    return any(os.path.basename(a) == "unattended-upgrade" for a in argv[:2])
+    name = os.path.basename(argv[0])
+    if name == "unattended-upgrade":
+        return True
+    return (
+        name.startswith("python")
+        and len(argv) > 1
+        and os.path.basename(argv[1]) == "unattended-upgrade"
+    )
 
 
 def _is_apt(argv: List[str]) -> bool:
@@ -207,7 +238,7 @@ class UURun:
         found = []
         for line in self.lines:
             if marker in line:
-                t = _parse_time(line[:19], "%Y-%m-%d %H:%M:%S")
+                t = _log_time(line[:19])
                 if t is not None:
                     found.append(t)
         return found
@@ -232,7 +263,7 @@ class UURun:
     @property
     def last_time(self) -> Optional[float]:
         for line in reversed(self.lines):
-            t = _parse_time(line[:19], "%Y-%m-%d %H:%M:%S")
+            t = _log_time(line[:19])
             if t is not None:
                 return t
         return None
@@ -264,7 +295,7 @@ def _parse_last_run(lines: List[str]) -> Optional[UURun]:
     if not starts:
         return None
     run = lines[starts[-1] :]
-    start = _parse_time(run[0][:19], "%Y-%m-%d %H:%M:%S")
+    start = _log_time(run[0][:19])
     return UURun(start=start, lines=run) if start is not None else None
 
 
@@ -328,8 +359,14 @@ DPKG_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (\S+) (\S+)(?: (\S+))
 UNPACK_STATES = ("half-installed", "unpacked")
 
 
-def _dpkg_lines(paths: List[str]) -> List[Tuple[float, str, str, str]]:
+def _dpkg_lines(
+    paths: List[str], since: Optional[float] = None
+) -> List[Tuple[float, str, str, str]]:
     """(time, kind, package, state) for each line, oldest file first."""
+    # skip older lines by their text: parsing a whole month of log takes ~1 s
+    since_text = (
+        time.strftime(LOG_TIME, time.localtime(since)) if since is not None else ""
+    )
 
     def age(path):
         match = re.search(r"\.(\d+)(\.gz)?$", path)
@@ -341,14 +378,17 @@ def _dpkg_lines(paths: List[str]) -> List[Tuple[float, str, str, str]]:
             opener = gzip.open if path.endswith(".gz") else open
             with opener(path, "rt", errors="replace") as f:
                 content = f.read().splitlines()
-        except OSError:
+        except Exception as e:  # a cut-off .gz raises EOFError or zlib.error
+            logger.debug(f"Skipping {path}: {e}")
             continue
         for line in content:
+            if line[:19] < since_text:
+                continue
             match = DPKG_LINE.match(line)
             if not match:
                 continue
-            t = _parse_time(match.group(1), "%Y-%m-%d %H:%M:%S")
-            if t is None:
+            t = _log_time(match.group(1))
+            if t is None or (since is not None and t < since):
                 continue
             kind, first, second = match.group(2), match.group(3), match.group(4)
             if kind == "conffile":
@@ -552,28 +592,37 @@ class UpdateTracker:
         self._completed_run = None
         self._apt_daily = False
         self._step_at = 0.0
+        self._going_at = 0.0
+        self._quick = False
+        self._upgradable_tried = False
 
     @property
     def status(self) -> UpdateStatus:
         with self._lock:
             return self._status
 
-    def poll(self, now: Optional[float] = None) -> UpdateStatus:
+    def poll(self, now: Optional[float] = None, quick: bool = False) -> UpdateStatus:
+        """quick: skip the slow look-ups (apt, journal), as on start."""
         now = time.time() if now is None else now
+        self._quick = quick
         try:
             status = self._compute(now)
         except Exception as e:
             logger.error(f"Couldn't read the update status: {e}")
             status = UpdateStatus(UPDATING if is_updating() else IDLE)
+        finally:
+            self._quick = False
 
-        if (
-            status.phase in (IDLE, UPDATING)
-            and self._status.phase in STEPS
-            and (self._apt_daily or now - self._step_at < BRIDGE_SECONDS)
-        ):
-            status = self._status
         if status.phase in STEPS:
-            self._step_at = now
+            self._step_at = self._going_at = now
+        elif status.phase in (IDLE, UPDATING) and self._status.phase in STEPS:
+            if self._apt_daily or is_updating():
+                self._going_at = now
+            if (
+                now - self._going_at < BRIDGE_SECONDS
+                and now - self._step_at < BRIDGE_MAX_SECONDS
+            ):
+                status = self._status
 
         # a percentage never goes backwards within a phase
         if status.percent is not None:
@@ -609,10 +658,11 @@ class UpdateTracker:
 
         self._install = None
         self._upgradable = None
+        self._upgradable_tried = False
         self._confold = None
         downloads = [start for start, argv in apt if _is_apt_download(argv)]
         if downloads:
-            return self._download_step(min(downloads))
+            return self._download_step(min(downloads), now)
         self._download = None
         if uu:
             run = last_uu_run()
@@ -621,13 +671,16 @@ class UpdateTracker:
             return UpdateStatus()
         return self._completion(now)
 
-    def _download_step(self, since: float) -> UpdateStatus:
+    def _download_step(self, since: float, now: float) -> UpdateStatus:
         if self._download is None or self._download[0] != since:
-            self._download = (since, None)
-        total = self._download[1]
-        if total is None:
+            self._download = (since, None, None)
+        _, total, tried_at = self._download
+        retry = tried_at is None or now - tried_at >= DOWNLOAD_RETRY_SECONDS
+        if total is None and self._quick:
+            return UpdateStatus(DOWNLOADING)
+        if total is None and retry:
             total = download_total(since)
-            self._download = (since, total)
+            self._download = (since, total, now)
         if not total:
             return UpdateStatus()
         return UpdateStatus(
@@ -640,35 +693,42 @@ class UpdateTracker:
             return UpdateStatus(UPDATING)
         # once planned, apt checks the downloaded packages before dpkg starts
         if not run.planned:
-            if self._upgradable is None:
+            if not self._upgradable_tried and not self._quick:
                 self._upgradable = count_upgradable()
-            if self._confold is None:
+                self._upgradable_tried = True
+            if self._confold is None and not self._quick:
                 self._confold = uses_confold()
             return UpdateStatus(
                 PLANNING,
-                planning_percent(run, self._upgradable, now, self._confold),
+                planning_percent(run, self._upgradable, now, bool(self._confold)),
             )
 
         if self._install is None or self._install[0] != run.start:
             history = package_history(_dpkg_lines(glob.glob(DPKG_LOGS)))
             self._install = (run.start, InstallEstimate(run.planned, history))
         since = run.plan_end or run.start
-        lines = [line for line in _dpkg_lines([DPKG_LOG]) if line[0] >= since]
+        lines = _dpkg_lines([DPKG_LOG], since)
         return UpdateStatus(INSTALLING, self._install[1].percent(lines, now))
 
     def _completion(self, now: float) -> UpdateStatus:
+        # the monitor still holds shutdown, so a restart now would be refused
+        if is_updating():
+            return UpdateStatus()
         run = last_uu_run()
-        if run is None or not run.planned or run.stopped or run.last_time is None:
+        if run is None:
             return UpdateStatus()
         progress_at = _mtime(UU_PROGRESS_FILE)
         if progress_at is None or progress_at < run.start:
             return UpdateStatus()
-        if now - run.last_time > COMPLETE_WINDOW:
+        last_time = run.last_time
+        if last_time is None or now - last_time > COMPLETE_WINDOW:
+            return UpdateStatus()
+        if not run.planned or run.stopped:
             return UpdateStatus()
         installed = [
             package
-            for t, kind, package, state in _dpkg_lines([DPKG_LOG])
-            if t >= run.start and state == "installed"
+            for t, kind, package, state in _dpkg_lines([DPKG_LOG], run.start)
+            if state == "installed"
         ]
         restart = os.path.exists(REBOOT_REQUIRED_FILE) or any(
             RESTART_PACKAGES.match(p) for p in installed
@@ -683,6 +743,7 @@ def count_upgradable() -> Optional[int]:
             capture_output=True,
             text=True,
             timeout=60,
+            env={**os.environ, "LC_ALL": "C"},
         ).stdout
     except Exception as e:
         logger.debug(f"Couldn't count upgradable packages: {e}")

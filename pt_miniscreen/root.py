@@ -230,7 +230,11 @@ class RootComponent(Component):
         """Pops up the sign-in steps; False if the miniscreen is busy."""
         if self.showing_wifi_sign_in:
             return True
-        if self.is_project_page or self.stack.state["active_transition"] is not None:
+        if (
+            self.is_project_page
+            or self.showing_update_complete
+            or self.stack.state["active_transition"] is not None
+        ):
             return False
         self.stack.push(WifiSignInPopup)
         self._set_gutter_icons()

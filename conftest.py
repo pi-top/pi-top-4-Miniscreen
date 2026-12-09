@@ -139,7 +139,7 @@ class FakeUpdateTracker:
 
         self.status = UpdateStatus()
 
-    def poll(self, now=None):
+    def poll(self, now=None, quick=False):
         return self.status
 
 

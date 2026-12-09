@@ -29,6 +29,8 @@ class App(BaseApp):
     # progress stays on screen, dimmed, instead of the screensaver; not for hours
     UPDATE_KEEP_VISIBLE = 1800
     UPDATE_COMPLETE_SECONDS = 600
+    # an O press meant for another page must not land on "restart now"
+    UPDATE_COMPLETE_AFTER_BUTTONS = 5
 
     def __init__(self, miniscreen=None):
         self.miniscreen = miniscreen
@@ -54,7 +56,7 @@ class App(BaseApp):
 
     def start(self):
         # so a restart mid-update draws the update, not the IP, first
-        update_status.tracker.poll()
+        update_status.tracker.poll(quick=True)
         super().start()
 
         def set_is_user_controlled(user_has_control) -> None:
@@ -101,6 +103,7 @@ class App(BaseApp):
         self._sign_in_stop = Event()
         Thread(target=self._watch_wifi_sign_in, daemon=True).start()
 
+        self._last_button_at = None
         self._completed_run = None
         self._complete_since = None
         self._update_visible_since = None
@@ -121,6 +124,7 @@ class App(BaseApp):
                 logger.debug("User has control of miniscreen, omitting button press...")
                 return
 
+            self._last_button_at = monotonic()
             self.restart_dimming_timer()
             self._sign_in_awake_since = None
             self._update_visible_since = None
@@ -200,9 +204,9 @@ class App(BaseApp):
 
         # the overview shows progress; only the end gets a screen of its own
         if status.phase == COMPLETE and status.run_id != self._completed_run:
-            if not self.user_has_control and self.root.show_update_complete(
-                status.restart_required
-            ):
+            if self._buttons_in_use() or self.user_has_control:
+                return
+            if self.root.show_update_complete(status.restart_required):
                 self._completed_run = status.run_id
                 self._complete_since = monotonic()
                 self.wake()
@@ -214,6 +218,12 @@ class App(BaseApp):
         ):
             self.root.close_update_complete()
             self._complete_since = None
+
+    def _buttons_in_use(self):
+        return (
+            self._last_button_at is not None
+            and monotonic() - self._last_button_at < self.UPDATE_COMPLETE_AFTER_BUTTONS
+        )
 
     def _keep_sign_in_awake(self):
         if not self.root.showing_wifi_sign_in or self.user_has_control:

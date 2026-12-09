@@ -69,7 +69,7 @@ def test_o_restarts_to_finish(miniscreen, update_tracker, snapshot, mocker):
 
     restart = mocker.patch("pt_miniscreen.pages.root.update_complete.restart")
     update_tracker.status = UpdateStatus(COMPLETE, restart_required=True, run_id=4.0)
-    sleep(1.5)
+    sleep(3)
     miniscreen.select_button.release()
     sleep(1)
     snapshot.assert_match(miniscreen.device.display_image, "restarting.png")
@@ -83,7 +83,7 @@ def test_o_continues_without_a_restart(miniscreen, update_tracker, snapshot, moc
 
     restart = mocker.patch("pt_miniscreen.pages.root.update_complete.restart")
     update_tracker.status = UpdateStatus(COMPLETE, run_id=5.0)
-    sleep(1.5)
+    sleep(3)
     miniscreen.select_button.release()
     sleep(4.5)
     snapshot.assert_match(miniscreen.device.display_image, "closed.png")
@@ -139,3 +139,62 @@ def test_an_update_wakes_the_screen(app_with_short_timeouts, update_tracker):
     update_tracker.status = UpdateStatus(DOWNLOADING, 5)
     sleep(1.5)
     assert not app.root.is_screensaver_running
+
+
+@pytest.fixture
+def app(mocker):
+    setup_app(mocker)
+    mocker.patch(
+        "pt_miniscreen.pages.root.overview.get_pi_top_ip",
+        return_value="192.168.192.168",
+    )
+
+    from pt_miniscreen.app import App
+
+    mocker.patch.object(App, "UPDATE_POLL", 0.5)
+    app = App()
+    app.start()
+    yield app
+    app.stop()
+
+
+def test_o_just_after_the_popup_appears_is_not_an_answer(app, update_tracker, mocker):
+    from pt_miniscreen.update_status import COMPLETE, UpdateStatus
+
+    restart = mocker.patch("pt_miniscreen.pages.root.update_complete.restart")
+    update_tracker.status = UpdateStatus(COMPLETE, restart_required=True, run_id=6.0)
+    sleep(1)
+    assert app.root.showing_update_complete
+    app.miniscreen.select_button.release()
+    sleep(0.5)
+    restart.assert_not_called()
+    assert app.root.showing_update_complete
+    assert not app.root.active_component.state["restarting"]
+
+
+def test_completion_waits_until_the_buttons_are_left_alone(app, update_tracker, mocker):
+    from pt_miniscreen.update_status import COMPLETE, UpdateStatus
+
+    mocker.patch.object(app, "UPDATE_COMPLETE_AFTER_BUTTONS", 2.5)
+    app.miniscreen.cancel_button.release()
+    update_tracker.status = UpdateStatus(COMPLETE, restart_required=True, run_id=7.0)
+    sleep(1.5)
+    assert not app.root.showing_update_complete
+    sleep(2)
+    assert app.root.showing_update_complete
+
+
+def test_a_refused_restart_asks_again(app, update_tracker, snapshot, mocker):
+    from pt_miniscreen.update_status import COMPLETE, UpdateStatus
+
+    restart = mocker.patch(
+        "pt_miniscreen.pages.root.update_complete.restart", return_value=False
+    )
+    update_tracker.status = UpdateStatus(COMPLETE, restart_required=True, run_id=8.0)
+    sleep(3)
+    app.miniscreen.select_button.release()
+    sleep(1)
+    restart.assert_called_once()
+    assert app.root.showing_update_complete
+    assert not app.root.active_component.state["restarting"]
+    snapshot.assert_match(app.miniscreen.device.display_image, "asks-again.png")
