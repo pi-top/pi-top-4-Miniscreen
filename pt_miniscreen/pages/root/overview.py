@@ -189,6 +189,12 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
 
     def render(self, image):
         BATTERY_OFFSET = -10  # offset from the vertical center of the page
+        # text below the battery stays put when the battery is raised
+        BATTERY_BOTTOM = (
+            offset_pos_for_vertical_center(image.height, BATTERY_SIZE[1])
+            + BATTERY_OFFSET
+            + BATTERY_SIZE[1]
+        )
         if self.state["updating"] and not self.state["behind_portal"]:
             BATTERY_OFFSET -= UPDATING_BATTERY_RAISE
         BATTERY_TOP = (
@@ -199,11 +205,11 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
             offset_pos_for_vertical_center(image.height, MAX_CAPACITY_SIZE[1])
             + BATTERY_OFFSET
         )
-        IP_TEXT_TOP = BATTERY_TOP + BATTERY_SIZE[1] + ROW_SPACING
-        HEADER_TOP = BATTERY_TOP + BATTERY_SIZE[1] + UPDATING_HEADER_SPACING
+        IP_TEXT_TOP = BATTERY_BOTTOM + ROW_SPACING
+        HEADER_TOP = BATTERY_BOTTOM + UPDATING_HEADER_SPACING
         if self.state["updating"]:
             IP_TEXT_TOP = HEADER_TOP + IP_FONT_SIZE + UPDATING_ROW_SPACING
-        HINT_TOP = BATTERY_TOP + BATTERY_SIZE[1] + SIGN_IN_HINT_MARGIN_TOP
+        HINT_TOP = BATTERY_BOTTOM + SIGN_IN_HINT_MARGIN_TOP
 
         BATTERY_POS = (BATTERY_LEFT, BATTERY_TOP)
         CAPACITY_POS = (CAPACITY_LEFT, CAPACITY_TOP)
