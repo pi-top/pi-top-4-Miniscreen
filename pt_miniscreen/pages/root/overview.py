@@ -35,6 +35,11 @@ IP_TEXT_LEFT = BATTERY_LEFT
 
 ROW_SPACING = 10
 
+UPDATING_HEADER = "Updates in progress:"
+# header and progress rows sit closer together to fit under the battery
+UPDATING_HEADER_SPACING = 3
+UPDATING_ROW_SPACING = 2
+
 # battery lives to the end of the process so we must create it globally to avoid
 # memory leaks
 battery = Battery()
@@ -100,6 +105,7 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
             initial_state={
                 "capacity_size": get_capacity_size(),
                 "behind_portal": is_behind_portal(),
+                "updating": update_status.tracker.status.busy,
             },
         )
 
@@ -134,7 +140,15 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
             spacing=1,
             wrap=False,
         )
+        self.updating_header = self.create_child(
+            Text,
+            text=UPDATING_HEADER,
+            font_size=IP_FONT_SIZE,
+            align="center",
+            wrap=False,
+        )
         self.create_interval(self.update_behind_portal, 3)
+        self.create_interval(self.update_updating, 1)
 
         # setup battery callbacks
         self._on_capacity_change = lambda _: self.update_battery_properties()
@@ -165,6 +179,9 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
     def update_behind_portal(self):
         self.state.update({"behind_portal": is_behind_portal()})
 
+    def update_updating(self):
+        self.state.update({"updating": update_status.tracker.status.busy})
+
     def update_battery_properties(self):
         self.capacity_text.state.update({"text": get_capacity_text()})
         self.battery_image.state.update({"image_path": get_battery_image_path()})
@@ -181,6 +198,9 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
             + BATTERY_OFFSET
         )
         IP_TEXT_TOP = BATTERY_TOP + BATTERY_SIZE[1] + ROW_SPACING
+        HEADER_TOP = BATTERY_TOP + BATTERY_SIZE[1] + UPDATING_HEADER_SPACING
+        if self.state["updating"]:
+            IP_TEXT_TOP = HEADER_TOP + IP_FONT_SIZE + UPDATING_ROW_SPACING
         HINT_TOP = BATTERY_TOP + BATTERY_SIZE[1] + SIGN_IN_HINT_MARGIN_TOP
 
         BATTERY_POS = (BATTERY_LEFT, BATTERY_TOP)
@@ -188,9 +208,23 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
         CAPACITY_TEXT_POS = (CAPACITY_TEXT_LEFT, BATTERY_TOP)
         IP_TEXT_POS = (IP_TEXT_LEFT, IP_TEXT_TOP)
 
+        updating = self.state["updating"] and not self.state["behind_portal"]
+        header = (
+            [
+                layer(
+                    self.updating_header.render,
+                    size=(image.width, IP_FONT_SIZE),
+                    pos=(IP_TEXT_LEFT, HEADER_TOP),
+                )
+            ]
+            if updating
+            else []
+        )
+
         return apply_layers(
             image,
-            [
+            header
+            + [
                 layer(self.battery_image.render, size=BATTERY_SIZE, pos=BATTERY_POS),
                 layer(rectangle, size=self.state["capacity_size"], pos=CAPACITY_POS),
                 layer(

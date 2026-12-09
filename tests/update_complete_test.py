@@ -62,3 +62,29 @@ def test_a_new_update_closes_the_last_completion(miniscreen, update_tracker, sna
     update_tracker.status = UpdateStatus(DOWNLOADING, 42)
     sleep(4.5)
     snapshot.assert_match(miniscreen.device.display_image, "downloading.png")
+
+
+def test_o_restarts_to_finish(miniscreen, update_tracker, snapshot, mocker):
+    from pt_miniscreen.update_status import COMPLETE, UpdateStatus
+
+    restart = mocker.patch("pt_miniscreen.pages.root.update_complete.restart")
+    update_tracker.status = UpdateStatus(COMPLETE, restart_required=True, run_id=4.0)
+    sleep(1.5)
+    miniscreen.select_button.release()
+    sleep(1)
+    snapshot.assert_match(miniscreen.device.display_image, "restarting.png")
+    miniscreen.select_button.release()
+    sleep(1)
+    restart.assert_called_once()
+
+
+def test_o_does_nothing_without_a_restart(miniscreen, update_tracker, snapshot, mocker):
+    from pt_miniscreen.update_status import COMPLETE, UpdateStatus
+
+    restart = mocker.patch("pt_miniscreen.pages.root.update_complete.restart")
+    update_tracker.status = UpdateStatus(COMPLETE, run_id=5.0)
+    sleep(1.5)
+    miniscreen.select_button.release()
+    sleep(1)
+    snapshot.assert_match(miniscreen.device.display_image, "complete.png")
+    restart.assert_not_called()
