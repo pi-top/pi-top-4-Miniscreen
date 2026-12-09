@@ -88,3 +88,37 @@ def test_o_continues_without_a_restart(miniscreen, update_tracker, snapshot, moc
     sleep(4.5)
     snapshot.assert_match(miniscreen.device.display_image, "closed.png")
     restart.assert_not_called()
+
+
+@pytest.fixture
+def app_with_short_timeouts(mocker):
+    setup_app(mocker, screensaver_timeout=1)
+    mocker.patch(
+        "pt_miniscreen.pages.root.overview.get_pi_top_ip",
+        return_value="192.168.192.168",
+    )
+
+    from pt_miniscreen.app import App
+
+    mocker.patch.object(App, "UPDATE_POLL", 0.5)
+    app = App()
+    app.start()
+    yield app
+    app.stop()
+
+
+def test_progress_stays_on_screen_instead_of_the_screensaver(
+    app_with_short_timeouts, update_tracker, mocker
+):
+    from pt_miniscreen.update_status import INSTALLING, UpdateStatus
+
+    app = app_with_short_timeouts
+    update_tracker.status = UpdateStatus(INSTALLING, 40)
+    sleep(4)
+    assert app.dimmed
+    assert not app.root.is_screensaver_running
+
+    # only for a while
+    mocker.patch.object(app, "UPDATE_KEEP_VISIBLE", 0)
+    sleep(2.5)
+    assert app.root.is_screensaver_running

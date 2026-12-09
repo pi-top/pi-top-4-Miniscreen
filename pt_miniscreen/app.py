@@ -26,6 +26,8 @@ class App(BaseApp):
     # the steps stay lit while someone follows them, but not for hours (OLED wear)
     WIFI_SIGN_IN_KEEP_AWAKE = 300
     UPDATE_POLL = 2
+    # progress stays on screen, dimmed, instead of the screensaver; not for hours
+    UPDATE_KEEP_VISIBLE = 1800
     UPDATE_COMPLETE_SECONDS = 600
 
     def __init__(self, miniscreen=None):
@@ -101,6 +103,7 @@ class App(BaseApp):
 
         self._completed_run = None
         self._complete_since = None
+        self._update_visible_since = None
         Thread(target=self._watch_update, daemon=True).start()
 
     def brighten(self):
@@ -119,6 +122,7 @@ class App(BaseApp):
 
             self.restart_dimming_timer()
             self._sign_in_awake_since = None
+            self._update_visible_since = None
 
             try:
                 if self.root.is_screensaver_running:
@@ -252,10 +256,26 @@ class App(BaseApp):
         return self.miniscreen is not None and self.miniscreen.is_active
 
     def start_screensaver_timer(self):
-        self.screensaver_timer = Timer(
-            self.SCREENSAVER_TIMEOUT, self.root.start_screensaver
-        )
+        self.screensaver_timer = Timer(self.SCREENSAVER_TIMEOUT, self._screensaver_due)
         self.screensaver_timer.start()
+
+    def _screensaver_due(self):
+        if self._keep_update_visible():
+            self.start_screensaver_timer()  # look again later
+            return
+        self.root.start_screensaver()
+
+    def _keep_update_visible(self):
+        if (
+            self.root is None
+            or self.user_has_control
+            or not update_status.tracker.status.busy
+        ):
+            self._update_visible_since = None
+            return False
+        if self._update_visible_since is None:
+            self._update_visible_since = monotonic()
+        return monotonic() - self._update_visible_since < self.UPDATE_KEEP_VISIBLE
 
     def start_dimming_timer(self):
         def dim_and_start_screensaver_timer():

@@ -36,10 +36,9 @@ IP_TEXT_LEFT = BATTERY_LEFT
 ROW_SPACING = 10
 
 UPDATING_HEADER = "pi-top updating:"
-# header and progress rows sit closer together, and the battery higher, to fit
+# header and progress rows sit closer together to fit under the battery
 UPDATING_HEADER_SPACING = 3
 UPDATING_ROW_SPACING = 2
-UPDATING_BATTERY_RAISE = 5
 
 # battery lives to the end of the process so we must create it globally to avoid
 # memory leaks
@@ -188,15 +187,14 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
         self.state.update({"capacity_size": get_capacity_size()})
 
     def render(self, image):
-        BATTERY_OFFSET = -10  # offset from the vertical center of the page
-        # text below the battery stays put when the battery is raised
+        BATTERY_OFFSET = -15  # offset from the vertical center of the page
+        # the text rows below sit as they did with the battery 5px lower
         BATTERY_BOTTOM = (
             offset_pos_for_vertical_center(image.height, BATTERY_SIZE[1])
             + BATTERY_OFFSET
+            + 5
             + BATTERY_SIZE[1]
         )
-        if self.state["updating"] and not self.state["behind_portal"]:
-            BATTERY_OFFSET -= UPDATING_BATTERY_RAISE
         BATTERY_TOP = (
             offset_pos_for_vertical_center(image.height, BATTERY_SIZE[1])
             + BATTERY_OFFSET
