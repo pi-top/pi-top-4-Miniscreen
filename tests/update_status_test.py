@@ -389,7 +389,8 @@ def test_tracker_keeps_a_step_on_screen_for_a_minute_at_most(device):
     # a monitor that never lets go of the hold
     device.processes = []
     assert tracker.poll(now=device.start + 60).phase == INSTALLING
-    assert tracker.poll(now=device.start + 90) == UpdateStatus()
+    # shutdown is still refused, so don't show the IP as if all is done
+    assert tracker.poll(now=device.start + 90) == UpdateStatus(UPDATING)
 
 
 def test_download_size_look_up_is_retried_but_not_every_poll(device, mocker):
@@ -439,6 +440,20 @@ def test_a_quick_poll_runs_no_slow_look_ups(device, mocker):
 
     for look_up in (size, count, confold):
         look_up.assert_not_called()
+
+
+def test_a_quick_poll_mid_install_reads_no_old_dpkg_logs(device, mocker):
+    history = mocker.patch.object(update_status, "package_history")
+    tracker = update_status.UpdateTracker()
+    device.processes = [
+        (device.start, ["/usr/bin/python3", "/usr/bin/unattended-upgrade", "-d"])
+    ]
+    device.touch("UPDATE_HOLD_FILE", 2)
+    device.uu(0, "INFO Starting unattended upgrades script")
+    device.uu(20, "INFO Packages that will be upgraded: tool")
+    device.dpkg(21, "upgrade tool:arm64 1 2")
+    assert tracker.poll(now=device.start + 22, quick=True) == UpdateStatus(INSTALLING)
+    history.assert_not_called()
 
 
 def test_a_damaged_rotated_dpkg_log_is_skipped(device):

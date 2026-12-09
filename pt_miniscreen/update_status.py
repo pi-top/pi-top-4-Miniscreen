@@ -704,6 +704,8 @@ class UpdateTracker:
             )
 
         if self._install is None or self._install[0] != run.start:
+            if self._quick:
+                return UpdateStatus(INSTALLING)
             history = package_history(_dpkg_lines(glob.glob(DPKG_LOGS)))
             self._install = (run.start, InstallEstimate(run.planned, history))
         since = run.plan_end or run.start
@@ -713,7 +715,7 @@ class UpdateTracker:
     def _completion(self, now: float) -> UpdateStatus:
         # the monitor still holds shutdown, so a restart now would be refused
         if is_updating():
-            return UpdateStatus()
+            return UpdateStatus(UPDATING)
         run = last_uu_run()
         if run is None:
             return UpdateStatus()

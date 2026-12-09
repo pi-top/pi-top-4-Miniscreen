@@ -1,5 +1,6 @@
 import logging
 import traceback
+from dataclasses import replace
 from os import environ
 from threading import Event, Thread, Timer
 from time import monotonic
@@ -105,6 +106,7 @@ class App(BaseApp):
 
         self._last_button_at = None
         self._completed_run = None
+        self._pending_complete = None
         self._complete_since = None
         self._update_visible_since = None
         self._update_woken = False
@@ -203,11 +205,19 @@ class App(BaseApp):
             self._update_woken = True
 
         # the overview shows progress; only the end gets a screen of its own
+        # kept past the tracker's window, so a busy miniscreen can't lose it
+        pending = self._pending_complete
         if status.phase == COMPLETE and status.run_id != self._completed_run:
+            restart = status.restart_required or bool(
+                pending and pending.restart_required
+            )
+            pending = self._pending_complete = replace(status, restart_required=restart)
+        if pending is not None and not status.busy:
             if self._buttons_in_use() or self.user_has_control:
                 return
-            if self.root.show_update_complete(status.restart_required):
-                self._completed_run = status.run_id
+            if self.root.show_update_complete(pending.restart_required):
+                self._completed_run = pending.run_id
+                self._pending_complete = None
                 self._complete_since = monotonic()
                 self.wake()
             return

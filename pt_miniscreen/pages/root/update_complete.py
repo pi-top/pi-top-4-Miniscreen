@@ -27,10 +27,17 @@ def restart():
 
 
 class UpdateCompletePopup(Component, Actionable, HasGutterIcons):
-    def __init__(self, restart_required=False, on_continue=None, **kwargs):
+    def __init__(
+        self,
+        restart_required=False,
+        on_continue=None,
+        on_restart_refused=None,
+        **kwargs,
+    ):
         super().__init__(**kwargs, initial_state={"restarting": False})
         self.restart_required = restart_required
         self.on_continue = on_continue
+        self.on_restart_refused = on_restart_refused
         texts = ["Your pi-top has", "been updated.", f"Press {BUTTON_O} to"]
         texts.append("restart now." if restart_required else "continue.")
         self.lines = [self._line(text) for text in texts]
@@ -64,6 +71,8 @@ class UpdateCompletePopup(Component, Actionable, HasGutterIcons):
         if not restart():
             logger.error("The restart was refused")
             self.state.update({"restarting": False})
+            if self.on_restart_refused:
+                self.on_restart_refused()
 
     def top_gutter_icon(self):
         return get_image_file_path("gutter/cancel.png")

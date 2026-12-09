@@ -187,8 +187,10 @@ def test_completion_waits_until_the_buttons_are_left_alone(app, update_tracker, 
 def test_a_refused_restart_asks_again(app, update_tracker, snapshot, mocker):
     from pt_miniscreen.update_status import COMPLETE, UpdateStatus
 
+    # refused only after the press is handled, as systemctl takes a moment
     restart = mocker.patch(
-        "pt_miniscreen.pages.root.update_complete.restart", return_value=False
+        "pt_miniscreen.pages.root.update_complete.restart",
+        side_effect=lambda: sleep(0.3) or False,
     )
     update_tracker.status = UpdateStatus(COMPLETE, restart_required=True, run_id=8.0)
     sleep(3)
@@ -198,3 +200,45 @@ def test_a_refused_restart_asks_again(app, update_tracker, snapshot, mocker):
     assert app.root.showing_update_complete
     assert not app.root.active_component.state["restarting"]
     snapshot.assert_match(app.miniscreen.device.display_image, "asks-again.png")
+    assert app.root.right_gutter.state["lower_icon_path"].endswith("tick.png")
+
+
+def _set_user_has_control(mocker, value):
+    from pt_miniscreen.app import App
+
+    mocker.patch.object(App, "user_has_control", new=value)
+
+
+def test_a_completion_missed_while_a_project_ran_shows_after(
+    app, update_tracker, mocker
+):
+    from pt_miniscreen.update_status import COMPLETE, UpdateStatus
+
+    _set_user_has_control(mocker, True)
+    update_tracker.status = UpdateStatus(COMPLETE, restart_required=True, run_id=9.0)
+    sleep(1)
+    # the tracker's window has passed by the time the project ends
+    update_tracker.status = UpdateStatus()
+    sleep(1)
+    assert not app.root.showing_update_complete
+    _set_user_has_control(mocker, False)
+    sleep(1)
+    assert app.root.showing_update_complete
+    assert app.root.active_component.restart_required
+
+
+def test_a_missed_restart_prompt_waits_out_a_later_pass(app, update_tracker, mocker):
+    from pt_miniscreen.update_status import COMPLETE, PLANNING, UpdateStatus
+
+    _set_user_has_control(mocker, True)
+    update_tracker.status = UpdateStatus(COMPLETE, restart_required=True, run_id=10.0)
+    sleep(1)
+    update_tracker.status = UpdateStatus(PLANNING, 10)
+    _set_user_has_control(mocker, False)
+    sleep(1)
+    assert not app.root.showing_update_complete
+    # a later pass with nothing needing a restart still asks for one
+    update_tracker.status = UpdateStatus(COMPLETE, run_id=11.0)
+    sleep(1)
+    assert app.root.showing_update_complete
+    assert app.root.active_component.restart_required

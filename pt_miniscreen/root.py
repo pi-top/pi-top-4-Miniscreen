@@ -268,6 +268,7 @@ class RootComponent(Component):
                 UpdateCompletePopup,
                 restart_required=restart_required,
                 on_continue=self.close_update_complete,
+                on_restart_refused=self._set_gutter_icons,
             )
         )
         self._set_gutter_icons()
