@@ -37,6 +37,9 @@ COMPLETE_WINDOW = 120
 # gap, the conffile check, then the black/whitelist check
 PLAN_SHARES = (36.0, 24.0, 1.5, 38.5)
 PLAN_GAP_PER_CHECK_SECOND = 0.65
+# with --force-confold there are no conffile or list passes: checks, then this gap
+CONFOLD_GAP_PER_CHECK_SECOND = 0.6
+CONFOLD_GAP_SECONDS = 3.0
 # checks come at least every 2 s, so a longer pause means that pass is over
 PLAN_CHECKS_OVER_AFTER = 10
 # the monitor sets the hold a few seconds after unattended-upgrades starts
@@ -259,7 +262,7 @@ def _parse_last_run(lines: List[str]) -> Optional[UURun]:
 
 
 def planning_percent(
-    run: UURun, upgradable: Optional[int], now: float
+    run: UURun, upgradable: Optional[int], now: float, confold: bool = False
 ) -> Optional[int]:
     checks = run.times_of(" DEBUG Checking: ")
     conffiles = run.times_of("check_conffile_prompt")
@@ -277,6 +280,8 @@ def planning_percent(
     else:
         return None
 
+    if confold:
+        return _confold_planning_percent(run, checks, n, checks_over, now)
     if lists:
         done = check_share + gap_share + conffile_share
         done += list_share * min(1.0, len(lists) / n)
@@ -288,6 +293,28 @@ def planning_percent(
     else:
         done = check_share * len(checks) / n
     return int(min(99.0, done))
+
+
+def _confold_planning_percent(run, checks, n, checks_over, now) -> int:
+    checking = max(1.0, (checks[-1] if checks_over else now) - run.start)
+    if not checks_over:
+        # project the whole checking pass from how far through it is
+        checking /= max(len(checks), 1) / n
+    gap = CONFOLD_GAP_PER_CHECK_SECOND * checking + CONFOLD_GAP_SECONDS
+    return int(min(99.0, 100.0 * (now - run.start) / (checking + gap)))
+
+
+def uses_confold() -> bool:
+    try:
+        out = subprocess.run(
+            ["apt-config", "dump", "DPkg::Options"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        ).stdout
+    except Exception:
+        return False
+    return "--force-confold" in out
 
 
 DPKG_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (\S+) (\S+)(?: (\S+))?")
@@ -503,6 +530,7 @@ class UpdateTracker:
         self._status = UpdateStatus()
         self._download = None
         self._upgradable = None
+        self._confold = None
         self._install = None
         self._shown = {}
         self._completed_run = None
@@ -545,6 +573,7 @@ class UpdateTracker:
 
         self._install = None
         self._upgradable = None
+        self._confold = None
         downloads = [start for start, argv in apt if _is_apt_download(argv)]
         if downloads:
             return self._download_step(min(downloads))
@@ -580,7 +609,12 @@ class UpdateTracker:
         if not installing:
             if self._upgradable is None:
                 self._upgradable = count_upgradable()
-            return UpdateStatus(PLANNING, planning_percent(run, self._upgradable, now))
+            if self._confold is None:
+                self._confold = uses_confold()
+            return UpdateStatus(
+                PLANNING,
+                planning_percent(run, self._upgradable, now, self._confold),
+            )
 
         if self._install is None or self._install[0] != run.start:
             history = package_history(_dpkg_lines(glob.glob(DPKG_LOGS)))

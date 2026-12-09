@@ -64,6 +64,19 @@ def test_planning_counts_through_the_checks_then_waits_for_the_gap():
     assert 47 <= planning_percent(run, 10, halfway_through_gap) <= 48
 
 
+def test_planning_with_confold_is_the_checks_then_a_gap():
+    checks = [(i, f"DEBUG Checking: pkg{i}") for i in range(10)]
+    start = [(0, "INFO Starting unattended upgrades script")]
+
+    # 6 of 10 checks in 5 s projects 8.3 s of checking and an 8 s gap
+    run = _run(start + checks[:6])
+    assert planning_percent(run, 10, T0 + 5, confold=True) == 30
+
+    run = _run(start + checks)
+    assert planning_percent(run, 10, T0 + 13, confold=True) == 74
+    assert planning_percent(run, 10, T0 + 60, confold=True) == 99
+
+
 def test_planning_has_no_percent_until_it_knows_how_many_to_check():
     run = _run([(0, "INFO Starting"), (1, "DEBUG Checking: a")])
     assert planning_percent(run, None, T0 + 2) is None
