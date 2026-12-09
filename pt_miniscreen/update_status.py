@@ -75,7 +75,7 @@ class UpdateStatus:
     def short_text(self) -> str:
         label = {
             DOWNLOADING: "Downloading",
-            PLANNING: "Planning",
+            PLANNING: "Preparing",
             INSTALLING: "Installing",
         }.get(self.phase)
         if label is None:

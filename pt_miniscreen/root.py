@@ -1,5 +1,6 @@
 import logging
 from configparser import ConfigParser
+from functools import partial
 from os import path
 from pathlib import Path
 from threading import Thread
@@ -29,7 +30,7 @@ from pt_miniscreen.pages.root.projects import (
 )
 from pt_miniscreen.pages.root.screensaver import StarfieldScreensaver
 from pt_miniscreen.pages.root.settings_menu import SettingsMenuPage
-from pt_miniscreen.pages.root.update_popup import UpdatePopup
+from pt_miniscreen.pages.root.update_complete import UpdateCompletePopup
 from pt_miniscreen.pages.root.wifi_sign_in import WifiSignInPopup
 from pt_miniscreen.pages.root.system_menu import SystemMenuPage
 from pt_miniscreen.utils import ButtonEvents, get_image_file_path
@@ -138,7 +139,7 @@ class RootComponent(Component):
         if isinstance(self.active_component, HasGutterIcons):
 
             def top_gutter_icon():
-                if self.stack.active_index != 0 and not self.showing_update:
+                if self.stack.active_index != 0 and not self.showing_update_complete:
                     return get_image_file_path("gutter/left_arrow.png")
                 return self.active_component.top_gutter_icon()
 
@@ -245,26 +246,25 @@ class RootComponent(Component):
             self._set_gutter_icons()
 
     @property
-    def showing_update(self):
-        return isinstance(self.active_component, UpdatePopup)
+    def showing_update_complete(self):
+        return isinstance(self.active_component, UpdateCompletePopup)
 
-    def show_update(self, status):
-        """Shows or refreshes the update screen; False if the miniscreen is busy."""
-        if not self.showing_update:
-            if (
-                self.is_project_page
-                or self.showing_wifi_sign_in
-                or self.stack.state["active_transition"] is not None
-            ):
-                return False
-            self.stack.push(UpdatePopup)
-            self._set_gutter_icons()
-        if self.showing_update:
-            self.active_component.show(status)
-        return self.showing_update
+    def show_update_complete(self, restart_required):
+        """Says the update finished; False if the miniscreen is busy."""
+        if self.showing_update_complete:
+            return True
+        if (
+            self.is_project_page
+            or self.showing_wifi_sign_in
+            or self.stack.state["active_transition"] is not None
+        ):
+            return False
+        self.stack.push(partial(UpdateCompletePopup, restart_required=restart_required))
+        self._set_gutter_icons()
+        return self.showing_update_complete
 
-    def close_update(self):
-        if self.showing_update:
+    def close_update_complete(self):
+        if self.showing_update_complete:
             self.stack.pop()
             self._set_gutter_icons()
 

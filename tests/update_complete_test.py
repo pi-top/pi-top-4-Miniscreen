@@ -22,33 +22,23 @@ def miniscreen(mocker):
     app.stop()
 
 
-def test_update_screens(miniscreen, update_tracker, snapshot):
-    from pt_miniscreen.update_status import (
-        COMPLETE,
-        DOWNLOADING,
-        INSTALLING,
-        UpdateStatus,
-    )
-
-    update_tracker.status = UpdateStatus(DOWNLOADING, 42)
-    sleep(1.5)
-    snapshot.assert_match(miniscreen.device.display_image, "downloading.png")
+def test_progress_stays_on_the_overview(miniscreen, update_tracker, snapshot):
+    from pt_miniscreen.update_status import INSTALLING, UpdateStatus
 
     update_tracker.status = UpdateStatus(INSTALLING, 87)
-    sleep(1)
+    sleep(4.5)
     snapshot.assert_match(miniscreen.device.display_image, "installing.png")
 
-    # dismissed, it stays away and the overview carries the progress
-    miniscreen.cancel_button.release()
-    sleep(4.5)
-    snapshot.assert_match(miniscreen.device.display_image, "dismissed.png")
+
+def test_update_complete_needing_a_restart(miniscreen, update_tracker, snapshot):
+    from pt_miniscreen.update_status import COMPLETE, UpdateStatus
 
     update_tracker.status = UpdateStatus(COMPLETE, restart_required=True, run_id=1.0)
     sleep(1.5)
     snapshot.assert_match(miniscreen.device.display_image, "complete-restart.png")
 
     miniscreen.cancel_button.release()
-    sleep(1.5)
+    sleep(4.5)
     snapshot.assert_match(miniscreen.device.display_image, "closed.png")
 
     # the same completion is shown once
@@ -56,17 +46,19 @@ def test_update_screens(miniscreen, update_tracker, snapshot):
     snapshot.assert_match(miniscreen.device.display_image, "closed.png")
 
 
-def test_update_without_progress_does_not_pop_up(miniscreen, update_tracker, snapshot):
-    from pt_miniscreen.update_status import PLANNING, UpdateStatus
-
-    update_tracker.status = UpdateStatus(PLANNING)
-    sleep(4.5)
-    snapshot.assert_match(miniscreen.device.display_image, "planning-overview.png")
-
-
-def test_update_complete_without_restart(miniscreen, update_tracker, snapshot):
+def test_update_complete(miniscreen, update_tracker, snapshot):
     from pt_miniscreen.update_status import COMPLETE, UpdateStatus
 
     update_tracker.status = UpdateStatus(COMPLETE, run_id=2.0)
     sleep(1.5)
     snapshot.assert_match(miniscreen.device.display_image, "complete.png")
+
+
+def test_a_new_update_closes_the_last_completion(miniscreen, update_tracker, snapshot):
+    from pt_miniscreen.update_status import COMPLETE, DOWNLOADING, UpdateStatus
+
+    update_tracker.status = UpdateStatus(COMPLETE, run_id=3.0)
+    sleep(1.5)
+    update_tracker.status = UpdateStatus(DOWNLOADING, 42)
+    sleep(4.5)
+    snapshot.assert_match(miniscreen.device.display_image, "downloading.png")

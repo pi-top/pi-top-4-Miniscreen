@@ -33,7 +33,7 @@ def test_is_updating_follows_the_update_monitor_hold_file(mocker, tmp_path):
     "status, text",
     [
         (UpdateStatus(DOWNLOADING, 42), "Downloading 42%"),
-        (UpdateStatus(PLANNING), "Planning..."),
+        (UpdateStatus(PLANNING), "Preparing..."),
         (UpdateStatus(INSTALLING, 7), "Installing 7%"),
         (UpdateStatus(UPDATING), "Updating..."),
     ],
