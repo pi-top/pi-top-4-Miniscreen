@@ -242,3 +242,41 @@ def test_a_missed_restart_prompt_waits_out_a_later_pass(app, update_tracker, moc
     sleep(1)
     assert app.root.showing_update_complete
     assert app.root.active_component.restart_required
+
+
+def test_a_completion_already_shown_isnt_shown_after_a_service_restart(
+    mocker, update_tracker
+):
+    from pt_miniscreen import update_status
+    from pt_miniscreen.update_status import COMPLETE, UpdateStatus
+
+    setup_app(mocker)
+    from pt_miniscreen.app import App
+
+    mocker.patch.object(App, "UPDATE_POLL", 0.5)
+    update_tracker.status = UpdateStatus(COMPLETE, restart_required=True, run_id=12.0)
+    first = App()
+    first.start()
+    sleep(1)
+    assert first.root.showing_update_complete
+    first.stop()
+
+    again = App()
+    again.start()
+    sleep(1)
+    assert not again.root.showing_update_complete
+    again.stop()
+    assert update_status.read_shown_run() == 12.0
+
+
+def test_a_cancelled_timer_that_still_fires_does_nothing(app):
+    app.stop_timers()
+    # as if the press came just as the timers fired
+    app._screensaver_due()
+    app.start_dimming_timer()
+    dim = app.dimming_timer.function
+    app.stop_timers()
+    dim()
+    assert not app.root.is_screensaver_running
+    assert not app.dimmed
+    assert app.screensaver_timer is None

@@ -22,6 +22,8 @@ DPKG_LOG = "/var/log/dpkg.log"
 DPKG_LOGS = "/var/log/dpkg.log*"
 ARCHIVES_DIR = "/var/cache/apt/archives"
 REBOOT_REQUIRED_FILE = "/run/reboot-required"
+# the last completion shown; in /run, as a reboot needs no reminder
+SHOWN_FILE = "/run/pt-miniscreen-update-shown"
 PROC_DIR = "/proc"
 
 IDLE = "idle"
@@ -677,7 +679,7 @@ class UpdateTracker:
         _, total, tried_at = self._download
         retry = tried_at is None or now - tried_at >= DOWNLOAD_RETRY_SECONDS
         if total is None and self._quick:
-            return UpdateStatus(DOWNLOADING)
+            return UpdateStatus()
         if total is None and retry:
             total = download_total(since)
             self._download = (since, total, now)
@@ -736,6 +738,22 @@ class UpdateTracker:
             RESTART_PACKAGES.match(p) for p in installed
         )
         return UpdateStatus(COMPLETE, restart_required=restart, run_id=run.start)
+
+
+def read_shown_run() -> Optional[float]:
+    try:
+        with open(SHOWN_FILE) as f:
+            return float(f.read())
+    except Exception:
+        return None
+
+
+def save_shown_run(run_id: Optional[float]) -> None:
+    try:
+        with open(SHOWN_FILE, "w") as f:
+            f.write(repr(run_id))
+    except Exception as e:
+        logger.error(f"Couldn't save the update shown: {e}")
 
 
 def count_upgradable() -> Optional[int]:

@@ -83,3 +83,14 @@ def test_overview_shows_an_update_in_place_of_the_ip(
     update_tracker.status = UpdateStatus()
     sleep(4.5)
     snapshot.assert_match(miniscreen.device.display_image, "update-finished.png")
+
+
+def test_overview_reads_the_ip_every_3_seconds(miniscreen, mocker):
+    ip = mocker.patch(
+        "pt_miniscreen.pages.root.overview.get_pi_top_ip",
+        return_value="192.168.192.168",
+    )
+    sleep(1)
+    ip.reset_mock()
+    sleep(6.2)
+    assert 1 <= ip.call_count <= 3

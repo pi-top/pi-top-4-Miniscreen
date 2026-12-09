@@ -2,7 +2,7 @@ import logging
 import traceback
 from dataclasses import replace
 from os import environ
-from threading import Event, Thread, Timer
+from threading import Event, RLock, Thread, Timer, current_thread
 from time import monotonic
 from pt_miniscreen.utils import ButtonEvents
 
@@ -35,6 +35,7 @@ class App(BaseApp):
 
     def __init__(self, miniscreen=None):
         self.miniscreen = miniscreen
+        self._timer_lock = RLock()
         if miniscreen is None:
             logger.debug("Setting ENV VAR to use miniscreen as system...")
             environ["PT_MINISCREEN_SYSTEM"] = "1"
@@ -105,7 +106,7 @@ class App(BaseApp):
         Thread(target=self._watch_wifi_sign_in, daemon=True).start()
 
         self._last_button_at = None
-        self._completed_run = None
+        self._completed_run = update_status.read_shown_run()
         self._pending_complete = None
         self._complete_since = None
         self._update_visible_since = None
@@ -217,6 +218,7 @@ class App(BaseApp):
                 return
             if self.root.show_update_complete(pending.restart_required):
                 self._completed_run = pending.run_id
+                update_status.save_shown_run(pending.run_id)
                 self._pending_complete = None
                 self._complete_since = monotonic()
                 self.wake()
@@ -285,14 +287,21 @@ class App(BaseApp):
         return self.miniscreen is not None and self.miniscreen.is_active
 
     def start_screensaver_timer(self):
-        self.screensaver_timer = Timer(self.SCREENSAVER_TIMEOUT, self._screensaver_due)
-        self.screensaver_timer.start()
+        with self._timer_lock:
+            self.screensaver_timer = Timer(
+                self.SCREENSAVER_TIMEOUT, self._screensaver_due
+            )
+            self.screensaver_timer.start()
 
     def _screensaver_due(self):
-        if self._keep_update_visible():
-            self.start_screensaver_timer()  # look again later
-            return
-        self.root.start_screensaver()
+        with self._timer_lock:
+            # a press can cancel the timer just as it fires
+            if self.screensaver_timer is not current_thread():
+                return
+            if self._keep_update_visible():
+                self.start_screensaver_timer()  # look again later
+                return
+            self.root.start_screensaver()
 
     def _keep_update_visible(self):
         if (
@@ -308,23 +317,29 @@ class App(BaseApp):
 
     def start_dimming_timer(self):
         def dim_and_start_screensaver_timer():
-            self.dim()
-            self.start_screensaver_timer()
+            with self._timer_lock:
+                if self.dimming_timer is not current_thread():
+                    return
+                self.dim()
+                self.start_screensaver_timer()
 
-        self.dimming_timer = Timer(
-            self.DIMMING_TIMEOUT, dim_and_start_screensaver_timer
-        )
-        self.dimming_timer.start()
+        with self._timer_lock:
+            self.dimming_timer = Timer(
+                self.DIMMING_TIMEOUT, dim_and_start_screensaver_timer
+            )
+            self.dimming_timer.start()
 
     def restart_dimming_timer(self):
-        self.stop_timers()
-        self.start_dimming_timer()
+        with self._timer_lock:
+            self.stop_timers()
+            self.start_dimming_timer()
 
     def stop_timers(self):
-        if isinstance(self.dimming_timer, Timer):
-            self.dimming_timer.cancel()
-            self.dimming_timer = None
+        with self._timer_lock:
+            if isinstance(self.dimming_timer, Timer):
+                self.dimming_timer.cancel()
+                self.dimming_timer = None
 
-        if isinstance(self.screensaver_timer, Timer):
-            self.screensaver_timer.cancel()
-            self.screensaver_timer = None
+            if isinstance(self.screensaver_timer, Timer):
+                self.screensaver_timer.cancel()
+                self.screensaver_timer = None

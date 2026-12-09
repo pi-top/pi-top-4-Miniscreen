@@ -144,9 +144,10 @@ class FakeUpdateTracker:
 
 
 @pytest.fixture(autouse=True)
-def update_tracker(mocker):
+def update_tracker(mocker, tmp_path):
     tracker = FakeUpdateTracker()
     mocker.patch("pt_miniscreen.update_status.tracker", tracker)
+    mocker.patch("pt_miniscreen.update_status.SHOWN_FILE", str(tmp_path / "shown"))
     return tracker
 
 

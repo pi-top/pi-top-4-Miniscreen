@@ -1,6 +1,7 @@
 from functools import partial
 import logging
 from math import ceil
+from time import monotonic
 
 from pitop.battery import Battery
 from pitop.common.sys_info import get_pi_top_ip
@@ -36,6 +37,7 @@ IP_TEXT_LEFT = BATTERY_LEFT
 ROW_SPACING = 10
 
 UPDATING_HEADER = "pi-top updating:"
+IP_REFRESH_SECONDS = 3
 # header and progress rows sit closer together to fit under the battery
 UPDATING_HEADER_SPACING = 3
 UPDATING_ROW_SPACING = 2
@@ -74,9 +76,6 @@ SIGN_IN_HINT_MARGIN_TOP = 4
 
 
 def get_ip():
-    status = update_status.tracker.status
-    if status.busy:
-        return status.short_text
     ip_address = get_pi_top_ip()
     if len(ip_address) > 0:
         return ip_address
@@ -124,6 +123,15 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
         self.ip_text = self.create_child(
             MarqueeText,
             text=get_ip(),
+            font_size=IP_FONT_SIZE,
+            align="center",
+            vertical_align="bottom",
+        )
+        self._ip_read_at = monotonic()
+        # in the IP's place while updating
+        self.progress_text = self.create_child(
+            MarqueeText,
+            text=update_status.tracker.status.short_text,
             font_size=IP_FONT_SIZE,
             align="center",
             vertical_align="bottom",
@@ -177,9 +185,17 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
         self.state.update({"behind_portal": is_behind_portal()})
 
     def update_updating(self):
-        # header and progress change together
-        self.ip_text.state.update({"text": get_ip()})
-        self.state.update({"updating": update_status.tracker.status.busy})
+        # change the hidden line, then swap lines and header in one update
+        status = update_status.tracker.status
+        if status.busy:
+            self.progress_text.state.update({"text": status.short_text})
+        elif (
+            self.state["updating"]
+            or monotonic() - self._ip_read_at >= IP_REFRESH_SECONDS
+        ):
+            self.ip_text.state.update({"text": get_ip()})
+            self._ip_read_at = monotonic()
+        self.state.update({"updating": status.busy})
 
     def update_battery_properties(self):
         self.capacity_text.state.update({"text": get_capacity_text()})
@@ -246,7 +262,11 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
                     )
                     if self.state["behind_portal"]
                     else layer(
-                        self.ip_text.render,
+                        (
+                            self.progress_text.render
+                            if self.state["updating"]
+                            else self.ip_text.render
+                        ),
                         size=(image.width, IP_FONT_SIZE),
                         pos=IP_TEXT_POS,
                     )

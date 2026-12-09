@@ -428,7 +428,8 @@ def test_a_quick_poll_runs_no_slow_look_ups(device, mocker):
         (device.start, ["/usr/bin/apt-get", "-y", "-d", "dist-upgrade"])
     ]
     tracker = update_status.UpdateTracker()
-    assert tracker.poll(quick=True) == UpdateStatus(DOWNLOADING)
+    # the size is unknown until looked up, as on a normal poll
+    assert tracker.poll(quick=True) == UpdateStatus()
 
     device.processes = [
         (device.start, ["/usr/bin/python3", "/usr/bin/unattended-upgrade"])
