@@ -46,6 +46,9 @@ PLAN_CHECKS_OVER_AFTER = 10
 RUN_MATCHES_HOLD = 300
 
 DEFAULT_STEP_SECONDS = 1.0
+# share of the install % from time estimates; the rest counts packages done, so a
+# step that runs over its estimate still moves the %
+TIME_WEIGHT = 0.7
 SEED_SECONDS = {
     "initramfs-tools": {"unpack": 1.0, "configure": 1.0, "trigger": 60.0},
     "kernel": {"unpack": 5.0, "configure": 25.0},
@@ -435,6 +438,7 @@ def package_durations(lines) -> Dict[str, Dict[str, float]]:
 class InstallEstimate:
     def __init__(self, planned: List[str], history: History):
         self.history = history.seconds
+        self.planned = planned
         totals = [sum(p.values()) for p in self.history.values() if sum(p.values()) > 0]
         self.default = statistics.median(totals) if totals else DEFAULT_STEP_SECONDS
         self.expected: Dict[str, Dict[str, float]] = {}
@@ -517,9 +521,17 @@ class InstallEstimate:
             if phase not in finished.get(package, ()):
                 credited += min(max(0.0, now - t), self.expected[package][phase])
 
-        if total <= 0:
-            return 0
-        return int(min(99.0, 100.0 * credited / total))
+        by_time = credited / total if total > 0 else 0.0
+        return int(min(99.0, 100.0 * self._blend(by_time, finished)))
+
+    def _blend(self, by_time: float, finished: Dict[str, set]) -> float:
+        if not self.planned:
+            return by_time
+        steps = sum(
+            len(finished.get(p, set()) & {"unpack", "configure"}) for p in self.planned
+        )
+        by_count = steps / (2 * len(self.planned))
+        return TIME_WEIGHT * by_time + (1 - TIME_WEIGHT) * by_count
 
 
 class UpdateTracker:
@@ -566,8 +578,12 @@ class UpdateTracker:
         apt = [(start, argv) for start, argv in processes if _is_apt(argv)]
         hold_since = _mtime(UPDATE_HOLD_FILE)
 
-        if hold_since is not None and any("--download-only" not in a for _, a in uu):
-            return self._install_step(hold_since, now)
+        # the monitor sets the hold up to ~10 s after unattended-upgrade starts
+        installs = [start for start, a in uu if "--download-only" not in a]
+        if installs:
+            return self._install_step(
+                hold_since if hold_since is not None else min(installs), now
+            )
         if hold_since is not None and apt:
             return UpdateStatus(UPDATING)
 
@@ -602,11 +618,8 @@ class UpdateTracker:
         run = last_uu_run()
         if run is None or run.start < hold_since - RUN_MATCHES_HOLD:
             return UpdateStatus(UPDATING)
-        progress_at = _mtime(UU_PROGRESS_FILE)
-        installing = (
-            run.planned and progress_at is not None and progress_at >= run.start
-        )
-        if not installing:
+        # once planned, apt checks the downloaded packages before dpkg starts
+        if not run.planned:
             if self._upgradable is None:
                 self._upgradable = count_upgradable()
             if self._confold is None:

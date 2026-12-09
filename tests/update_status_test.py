@@ -115,11 +115,25 @@ def test_install_percent_weights_packages_by_how_long_they_took_before():
     # same run again, shifted later
     later = [(t + 100, k, p, s) for t, k, p, s in SLOW_RUN]
 
-    assert estimate.percent(later[:6], T0 + 103) < 15
+    # unpacks done: little of the time, half the steps
+    assert estimate.percent(later[:6], T0 + 103) < 25
     # halfway through the slow configure
     halfway = estimate.percent(later[:7], T0 + 116.5)
     assert 40 <= halfway <= 60
     assert estimate.percent(later[:8], T0 + 130) >= 90
+
+
+def test_install_percent_moves_with_each_package_when_steps_run_over():
+    # history says unpacking is the work, but configuring is what takes long now
+    history = History(
+        {p: {"unpack": 2.0, "configure": 0.0, "trigger": 0.0} for p in "abc"}, {}
+    )
+    estimate = InstallEstimate(list("abc"), history)
+    lines = [_dpkg(i, "status", p, "unpacked") for i, p in enumerate("abc")]
+    unpacked = estimate.percent(lines, T0 + 3)
+    assert unpacked < 90
+    lines += [_dpkg(3, "configure", "a"), _dpkg(10, "status", "a", "installed")]
+    assert estimate.percent(lines, T0 + 10) > unpacked
 
 
 def test_install_percent_never_reaches_100_while_running():
@@ -243,3 +257,26 @@ def test_tracker_shows_no_completion_after_a_failed_install(device):
     device.touch("UU_PROGRESS_FILE", 6)
     device.uu(9, "ERROR Installing the upgrades failed!")
     assert tracker.poll(now=device.start + 10) == UpdateStatus()
+
+
+def test_tracker_shows_preparing_before_the_monitor_sets_the_hold(device):
+    tracker = update_status.UpdateTracker()
+    device.processes = [
+        (device.start, ["/usr/bin/python3", "/usr/bin/unattended-upgrade"])
+    ]
+    device.uu(0, "INFO Starting unattended upgrades script")
+    device.uu(1, "DEBUG Checking: pkg0")
+    assert tracker.poll(now=device.start + 2).phase == PLANNING
+
+
+def test_tracker_shows_installing_once_planned(device):
+    # apt checks the downloaded packages before dpkg starts
+    tracker = update_status.UpdateTracker()
+    device.processes = [
+        (device.start, ["/usr/bin/python3", "/usr/bin/unattended-upgrade"])
+    ]
+    device.touch("UPDATE_HOLD_FILE", 5)
+    device.uu(0, "INFO Starting unattended upgrades script")
+    device.uu(1, "DEBUG Checking: tool")
+    device.uu(20, "INFO Packages that will be upgraded: tool")
+    assert tracker.poll(now=device.start + 25) == UpdateStatus(INSTALLING, 0)

@@ -22,8 +22,8 @@ class UpdateCompletePopup(Component, Actionable, HasGutterIcons):
         super().__init__(**kwargs, initial_state={"restarting": False})
         self.restart_required = restart_required
         self.on_continue = on_continue
-        texts = ["Your pi-top has", "been updated", f"Press {BUTTON_O} to"]
-        texts.append("restart now" if restart_required else "continue")
+        texts = ["Your pi-top has", "been updated.", f"Press {BUTTON_O} to"]
+        texts.append("restart now." if restart_required else "continue.")
         self.lines = [self._line(text) for text in texts]
         self.restarting_line = self._line("Restarting...")
 

@@ -51,6 +51,8 @@ class App(BaseApp):
         )
 
     def start(self):
+        # so a restart mid-update draws the update, not the IP, first
+        update_status.tracker.poll()
         super().start()
 
         def set_is_user_controlled(user_has_control) -> None:

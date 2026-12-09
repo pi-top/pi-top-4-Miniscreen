@@ -36,9 +36,10 @@ IP_TEXT_LEFT = BATTERY_LEFT
 ROW_SPACING = 10
 
 UPDATING_HEADER = "pi-top updating:"
-# header and progress rows sit closer together to fit under the battery
+# header and progress rows sit closer together, and the battery higher, to fit
 UPDATING_HEADER_SPACING = 3
 UPDATING_ROW_SPACING = 2
+UPDATING_BATTERY_RAISE = 5
 
 # battery lives to the end of the process so we must create it globally to avoid
 # memory leaks
@@ -124,8 +125,6 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
         self.ip_text = self.create_child(
             MarqueeText,
             text=get_ip(),
-            get_text=get_ip,
-            get_text_interval=3,
             font_size=IP_FONT_SIZE,
             align="center",
             vertical_align="bottom",
@@ -179,6 +178,8 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
         self.state.update({"behind_portal": is_behind_portal()})
 
     def update_updating(self):
+        # header and progress change together
+        self.ip_text.state.update({"text": get_ip()})
         self.state.update({"updating": update_status.tracker.status.busy})
 
     def update_battery_properties(self):
@@ -188,6 +189,8 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
 
     def render(self, image):
         BATTERY_OFFSET = -10  # offset from the vertical center of the page
+        if self.state["updating"] and not self.state["behind_portal"]:
+            BATTERY_OFFSET -= UPDATING_BATTERY_RAISE
         BATTERY_TOP = (
             offset_pos_for_vertical_center(image.height, BATTERY_SIZE[1])
             + BATTERY_OFFSET
