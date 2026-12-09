@@ -280,3 +280,25 @@ def test_tracker_shows_installing_once_planned(device):
     device.uu(1, "DEBUG Checking: tool")
     device.uu(20, "INFO Packages that will be upgraded: tool")
     assert tracker.poll(now=device.start + 25) == UpdateStatus(INSTALLING, 0)
+
+
+def test_tracker_keeps_the_step_through_the_gap_before_preparing(device):
+    tracker = update_status.UpdateTracker()
+    device.processes = [
+        (device.start, ["/usr/bin/apt-get", "-y", "-d", "dist-upgrade"])
+    ]
+    (device.paths["ARCHIVES_DIR"] / "partial" / "a.deb").write_bytes(b"x" * 990)
+    assert tracker.poll(now=device.start + 60) == UpdateStatus(DOWNLOADING, 99)
+
+    # apt's daily script runs a few seconds before unattended-upgrade starts
+    daily = (
+        device.start + 61,
+        ["/bin/sh", "/usr/lib/apt/apt.systemd.daily", "install"],
+    )
+    device.processes = [daily]
+    assert tracker.poll(now=device.start + 70) == UpdateStatus(DOWNLOADING, 99)
+
+    # with nothing running, only briefly
+    device.processes = []
+    assert tracker.poll(now=device.start + 72).phase == DOWNLOADING
+    assert tracker.poll(now=device.start + 80) == UpdateStatus()

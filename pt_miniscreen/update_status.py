@@ -32,6 +32,10 @@ COMPLETE = "complete"
 
 # how long "Update complete" counts as news after unattended-upgrades finishes
 COMPLETE_WINDOW = 120
+# a step stays on screen through the short gaps between steps: while apt's daily
+# script runs (before unattended-upgrade starts, and after it ends), or briefly
+BRIDGE_SECONDS = 5
+STEPS = (DOWNLOADING, PLANNING, INSTALLING)
 
 # planning time shares measured on full catch-ups: per-package check, a silent
 # gap, the conffile check, then the black/whitelist check
@@ -546,6 +550,8 @@ class UpdateTracker:
         self._install = None
         self._shown = {}
         self._completed_run = None
+        self._apt_daily = False
+        self._step_at = 0.0
 
     @property
     def status(self) -> UpdateStatus:
@@ -559,6 +565,15 @@ class UpdateTracker:
         except Exception as e:
             logger.error(f"Couldn't read the update status: {e}")
             status = UpdateStatus(UPDATING if is_updating() else IDLE)
+
+        if (
+            status.phase in (IDLE, UPDATING)
+            and self._status.phase in STEPS
+            and (self._apt_daily or now - self._step_at < BRIDGE_SECONDS)
+        ):
+            status = self._status
+        if status.phase in STEPS:
+            self._step_at = now
 
         # a percentage never goes backwards within a phase
         if status.percent is not None:
@@ -574,6 +589,11 @@ class UpdateTracker:
 
     def _compute(self, now: float) -> UpdateStatus:
         processes = _processes()
+        self._apt_daily = any(
+            os.path.basename(a) == "apt.systemd.daily"
+            for _, argv in processes
+            for a in argv[:2]
+        )
         uu = [(start, argv) for start, argv in processes if _is_uu(argv)]
         apt = [(start, argv) for start, argv in processes if _is_apt(argv)]
         hold_since = _mtime(UPDATE_HOLD_FILE)
