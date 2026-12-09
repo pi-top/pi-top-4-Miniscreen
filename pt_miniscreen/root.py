@@ -259,7 +259,13 @@ class RootComponent(Component):
             or self.stack.state["active_transition"] is not None
         ):
             return False
-        self.stack.push(partial(UpdateCompletePopup, restart_required=restart_required))
+        self.stack.push(
+            partial(
+                UpdateCompletePopup,
+                restart_required=restart_required,
+                on_continue=self.close_update_complete,
+            )
+        )
         self._set_gutter_icons()
         return self.showing_update_complete
 

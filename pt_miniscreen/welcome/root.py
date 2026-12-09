@@ -9,6 +9,7 @@ from pt_miniscreen.components.mixins import (
 )
 from pt_miniscreen.core.utils import apply_layers, layer
 from pt_miniscreen.utils import ButtonEvents, get_image_file_path
+from pt_miniscreen.core.components.text import BUTTON_O
 from pt_miniscreen.welcome.text_page import TextPage
 
 logger = logging.getLogger(__name__)
@@ -22,7 +23,7 @@ class RootPageList(PageList):
             Pages=[
                 partial(
                     TextPage,
-                    text="Welcome!\nPress 'O'\nto continue",
+                    text=f"Welcome!\nPress {BUTTON_O}\nto continue",
                     button_event=ButtonEvents.SELECT_RELEASE,
                     icons={"bottom": get_image_file_path("gutter/down_arrow.png")},
                 ),

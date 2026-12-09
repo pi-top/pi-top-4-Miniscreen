@@ -7,7 +7,7 @@ from pitop.common.sys_info import get_pi_top_ip
 
 from pt_miniscreen.core import Component
 from pt_miniscreen.core.components.image import Image
-from pt_miniscreen.core.components.text import Text
+from pt_miniscreen.core.components.text import BUTTON_O, Text
 from pt_miniscreen.core.utils import apply_layers, layer, rectangle
 from pt_miniscreen.utils import get_image_file_path
 from pt_miniscreen.components.mixins import Enterable, HasGutterIcons
@@ -35,7 +35,7 @@ IP_TEXT_LEFT = BATTERY_LEFT
 
 ROW_SPACING = 10
 
-UPDATING_HEADER = "Updates in progress:"
+UPDATING_HEADER = "pi-top updating:"
 # header and progress rows sit closer together to fit under the battery
 UPDATING_HEADER_SPACING = 3
 UPDATING_ROW_SPACING = 2
@@ -69,7 +69,7 @@ def get_battery_image_path():
     )
 
 
-SIGN_IN_HINT = "Press O to\nset up Wi-Fi"
+SIGN_IN_HINT = f"Press {BUTTON_O} to\nset up Wi-Fi"
 SIGN_IN_HINT_MARGIN_TOP = 4
 
 
@@ -144,7 +144,6 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
             Text,
             text=UPDATING_HEADER,
             font_size=IP_FONT_SIZE,
-            align="center",
             wrap=False,
         )
         self.create_interval(self.update_behind_portal, 3)

@@ -54,11 +54,12 @@ HOTSPOT = {"state": "Active", "ssid": "pi-top-7FF2", "passphrase": "4u4szauo"}
 
 
 def test_popup_text():
+    from pt_miniscreen.core.components.text import BUTTON_O
     from pt_miniscreen.pages.root.wifi_sign_in import get_popup_text
 
     assert get_popup_text(None, False).splitlines() == [
         "Wi-Fi sign-in:",
-        "1. Press O to",
+        f"1. Press {BUTTON_O} to",
         "turn on hotspot",
     ]
     assert get_popup_text(None, False, starting=True) == "Starting hotspot"
