@@ -13,7 +13,7 @@ from .network_status import needs_sign_in
 from .pages.root.wifi_sign_in import stop_hotspot_if_started
 from .root import RootComponent
 from . import update_status
-from .update_status import COMPLETE
+from .update_status import COMPLETE, DOWNLOADING, INSTALLING
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,7 @@ class App(BaseApp):
         self._completed_run = None
         self._complete_since = None
         self._update_visible_since = None
+        self._update_woken = False
         Thread(target=self._watch_update, daemon=True).start()
 
     def brighten(self):
@@ -189,6 +190,14 @@ class App(BaseApp):
     def _check_update(self, status):
         if self.root is None:
             return
+        # wake once per update; preparing alone can be a pass with nothing to do
+        if not status.busy:
+            self._update_woken = False
+        elif status.phase in (DOWNLOADING, INSTALLING) and not self._update_woken:
+            if not self.user_has_control:
+                self.wake()
+            self._update_woken = True
+
         # the overview shows progress; only the end gets a screen of its own
         if status.phase == COMPLETE and status.run_id != self._completed_run:
             if not self.user_has_control and self.root.show_update_complete(

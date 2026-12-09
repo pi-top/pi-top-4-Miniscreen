@@ -122,3 +122,20 @@ def test_progress_stays_on_screen_instead_of_the_screensaver(
     mocker.patch.object(app, "UPDATE_KEEP_VISIBLE", 0)
     sleep(2.5)
     assert app.root.is_screensaver_running
+
+
+def test_an_update_wakes_the_screen(app_with_short_timeouts, update_tracker):
+    from pt_miniscreen.update_status import DOWNLOADING, PLANNING, UpdateStatus
+
+    app = app_with_short_timeouts
+    sleep(3)
+    assert app.root.is_screensaver_running
+
+    # a pass that only checks may find nothing to install
+    update_tracker.status = UpdateStatus(PLANNING, 10)
+    sleep(1.5)
+    assert app.root.is_screensaver_running
+
+    update_tracker.status = UpdateStatus(DOWNLOADING, 5)
+    sleep(1.5)
+    assert not app.root.is_screensaver_running
