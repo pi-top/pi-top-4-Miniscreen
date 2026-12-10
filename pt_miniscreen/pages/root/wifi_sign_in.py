@@ -6,7 +6,7 @@ from pitop.common.sys_info import get_ap_mode_status
 
 from pt_miniscreen.components.mixins import Actionable, HasGutterIcons
 from pt_miniscreen.core.component import Component
-from pt_miniscreen.core.components.text import Text
+from pt_miniscreen.core.components.text import BUTTON_O, Text
 from pt_miniscreen.utils import get_image_file_path
 
 logger = logging.getLogger(__name__)
@@ -57,7 +57,7 @@ def get_popup_text(hotspot, signed_in, starting=False):
         )
     if starting:
         return "Starting hotspot"
-    return "Wi-Fi sign-in:\n1. Press O to\nturn on hotspot"
+    return f"Wi-Fi sign-in:\n1. Press {BUTTON_O} to\nturn on hotspot"
 
 
 class WifiSignInPopup(Component, Actionable, HasGutterIcons):

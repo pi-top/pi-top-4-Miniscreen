@@ -1,5 +1,6 @@
 import logging
 from functools import lru_cache
+from math import ceil
 
 import PIL.Image
 import PIL.ImageDraw
@@ -11,16 +12,34 @@ from .. import Component
 
 logger = logging.getLogger(__name__)
 
+# put in text to draw the O button as a circle
+BUTTON_O = "\ue000"
+
+
+def _button(font):
+    """The circle's diameter (an O's height) and its width, 1px clear a side."""
+    draw = PIL.ImageDraw.Draw(PIL.Image.new("1", (0, 0)))
+    box = draw.textbbox((0, 0), "O", font=font)
+    diameter = box[3] - box[1]
+    return diameter, max(draw.textlength("O", font=font), diameter) + 2
+
 
 def get_text_size(text, font):
+    buttons = text.count(BUTTON_O)
+    # measured with an O for each circle, then widened to fit the circles
+    text = text.replace(BUTTON_O, "O")
     draw = PIL.ImageDraw.Draw(PIL.Image.new("1", (0, 0), color="black"))
     bounding_box = draw.textbbox(
         (0, 0),
         text=text,
         font=font,
     )
+    extra = 0
+    if buttons:
+        # whole pixels: scrolling text steps through the width with range()
+        extra = ceil(buttons * (_button(font)[1] - draw.textlength("O", font=font)))
     return (
-        bounding_box[2] - bounding_box[0],
+        bounding_box[2] - bounding_box[0] + extra,
         bounding_box[3] - bounding_box[1],
     )
 
@@ -131,6 +150,9 @@ class Text(Component):
             self._calculate_text_y(text, font, image.height),
         )
 
+        if BUTTON_O in text:
+            return self._render_with_buttons(image, text, font, xy)
+
         # multiline doesn't support anchor so pass none if any newlines found
         anchor = "lt" if "\n" not in text else None
 
@@ -143,5 +165,40 @@ class Text(Component):
             align=self.state["align"],
             anchor=anchor,
         )
+
+        return image
+
+    def _render_with_buttons(self, image, text, font, xy):
+        draw = PIL.ImageDraw.Draw(image)
+        fill = self.state["fill"]
+        diameter, slot = _button(font)
+        lines = text.split("\n")
+        anchor = "lt" if len(lines) == 1 else "la"
+        # line step as Pillow 9 multiline text
+        step = draw.textbbox((0, 0), "A", font=font)[3] + self.state["spacing"]
+        block_width = self.get_text_size(text, font)[0]
+
+        for i, line in enumerate(lines):
+            parts = line.split(BUTTON_O)
+            width = sum(draw.textlength(part, font=font) for part in parts)
+            width += slot * (len(parts) - 1)
+            x = xy[0]
+            if self.state["align"] == "center":
+                x += (block_width - width) / 2
+            elif self.state["align"] == "right":
+                x += block_width - width
+            y = xy[1] + i * step
+
+            for j, part in enumerate(parts):
+                draw.text((x, y), part, font=font, fill=fill, anchor=anchor)
+                x += draw.textlength(part, font=font)
+                if j < len(parts) - 1:
+                    top = draw.textbbox((x, y), "O", font=font, anchor=anchor)[1]
+                    left = int(x + (slot - diameter) / 2)
+                    draw.ellipse(
+                        (left, top, left + diameter - 1, top + diameter - 1),
+                        outline=fill,
+                    )
+                    x += slot
 
         return image

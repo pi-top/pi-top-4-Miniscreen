@@ -4,6 +4,7 @@ from ipaddress import ip_address
 from pitop.common.sys_info import get_internal_ip, get_wifi_network_ssid
 
 from pt_miniscreen.components.icon_text_row import IconTextRow, Row
+from pt_miniscreen.core.components.text import BUTTON_O
 from pt_miniscreen.components.info_page import InfoPage
 from pt_miniscreen.components.mixins import Enterable, HasGutterIcons
 from pt_miniscreen.components.wifi_strength import WifiStrength
@@ -23,7 +24,7 @@ def get_ssid():
 
 def get_ip_address():
     if is_behind_portal():
-        return "Setup press O"
+        return f"Setup press {BUTTON_O}"
     ip = ""
     try:
         network_ip_candidate = get_internal_ip(iface="wlan0")
@@ -67,7 +68,7 @@ class WifiPage(InfoPage, Enterable, HasGutterIcons):
                     get_text=get_ip_address,
                     icon_path=get_image_file_path("sys_info/networking/home-small.png"),
                 ),
-            ]
+            ],
         )
 
     @property

@@ -133,6 +133,59 @@ def setup(mocker):
     global_setup(mocker)
 
 
+class FakeUpdateTracker:
+    """Like the real tracker, a status set by a test shows once it's polled."""
+
+    def __init__(self):
+        from pt_miniscreen.update_status import UpdateStatus
+
+        self._next = self._polled = UpdateStatus()
+        self.polls = []
+
+    @property
+    def status(self):
+        return self._polled
+
+    @status.setter
+    def status(self, value):
+        # shown by the next poll
+        self._next = value
+
+    def poll(self, now=None, quick=False):
+        self.polls.append(quick)
+        self._polled = self._next
+        return self._polled
+
+
+@pytest.fixture(autouse=True)
+def update_tracker(mocker, tmp_path):
+    tracker = FakeUpdateTracker()
+    mocker.patch("pt_miniscreen.update_status.tracker", tracker)
+    mocker.patch(
+        "pt_miniscreen.update_status.COMPLETIONS_FILE", str(tmp_path / "completions")
+    )
+    return tracker
+
+
+@pytest.fixture
+def portal(mocker):
+    state = {"portal": False, "hotspot": {}}
+    mocker.patch(
+        "pt_miniscreen.network_status.get_connectivity",
+        side_effect=lambda check_now=False: "portal" if state["portal"] else "full",
+    )
+    mocker.patch(
+        "pt_miniscreen.pages.root.wifi_sign_in.get_ap_mode_status",
+        side_effect=lambda: state["hotspot"],
+    )
+    run = mocker.patch("pt_miniscreen.pages.root.wifi_sign_in.run_command")
+    yield state, run
+
+    from pt_miniscreen import network_status
+
+    network_status._last["portal"] = False
+
+
 def setup_app(mocker, screensaver_timeout=3600):
     global_setup(mocker)
     turn_off_bootsplash()
@@ -140,14 +193,22 @@ def setup_app(mocker, screensaver_timeout=3600):
     freeze_marquee_text(mocker)
 
 
-@pytest.fixture
-def app(mocker):
-    setup_app(mocker)
+def start_app(mocker, screensaver_timeout=3600, ip=None):
+    setup_app(mocker, screensaver_timeout=screensaver_timeout)
+    if ip:
+        mocker.patch("pt_miniscreen.pages.root.overview.get_pi_top_ip", return_value=ip)
 
     from pt_miniscreen.app import App
 
+    mocker.patch.object(App, "UPDATE_POLL", 0.5)
     app = App()
     app.start()
+    return app
+
+
+@pytest.fixture
+def app(mocker):
+    app = start_app(mocker)
 
     yield app
 

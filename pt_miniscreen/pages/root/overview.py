@@ -1,19 +1,20 @@
 from functools import partial
 import logging
 from math import ceil
+from time import monotonic
 
 from pitop.battery import Battery
 from pitop.common.sys_info import get_pi_top_ip
 
 from pt_miniscreen.core import Component
 from pt_miniscreen.core.components.image import Image
-from pt_miniscreen.core.components.text import Text
+from pt_miniscreen.core.components.text import BUTTON_O, Text
 from pt_miniscreen.core.utils import apply_layers, layer, rectangle
 from pt_miniscreen.utils import get_image_file_path
 from pt_miniscreen.components.mixins import Enterable, HasGutterIcons
 from pt_miniscreen.core.components.marquee_text import MarqueeText
 from pt_miniscreen.network_status import is_behind_portal
-from pt_miniscreen.update_status import is_updating
+from pt_miniscreen import update_status
 from pt_miniscreen.pages.root.wifi_sign_in import WifiSignInPopup
 from pt_miniscreen.pages.root.bluetooth_pairing import BluetoothPairingPage
 
@@ -34,6 +35,12 @@ IP_FONT_SIZE = 10
 IP_TEXT_LEFT = BATTERY_LEFT
 
 ROW_SPACING = 10
+
+UPDATING_HEADER = "pi-top updating:"
+IP_REFRESH_SECONDS = 3
+# header and progress rows sit closer together to fit under the battery
+UPDATING_HEADER_SPACING = 3
+UPDATING_ROW_SPACING = 2
 
 # battery lives to the end of the process so we must create it globally to avoid
 # memory leaks
@@ -64,17 +71,11 @@ def get_battery_image_path():
     )
 
 
-SIGN_IN_HINT = "Press O to\nset up Wi-Fi"
+SIGN_IN_HINT = f"Press {BUTTON_O} to\nset up Wi-Fi"
 SIGN_IN_HINT_MARGIN_TOP = 4
 
 
-UPDATING_TEXT = "Updating..."
-
-
 def get_ip():
-    # a shutdown waits for the update, so say one is running
-    if is_updating():
-        return UPDATING_TEXT
     ip_address = get_pi_top_ip()
     if len(ip_address) > 0:
         return ip_address
@@ -103,6 +104,7 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
             initial_state={
                 "capacity_size": get_capacity_size(),
                 "behind_portal": is_behind_portal(),
+                "updating": update_status.tracker.status.busy,
             },
         )
 
@@ -121,8 +123,15 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
         self.ip_text = self.create_child(
             MarqueeText,
             text=get_ip(),
-            get_text=get_ip,
-            get_text_interval=3,
+            font_size=IP_FONT_SIZE,
+            align="center",
+            vertical_align="bottom",
+        )
+        self._ip_read_at = monotonic()
+        # in the IP's place while updating
+        self.progress_text = self.create_child(
+            MarqueeText,
+            text=update_status.tracker.status.short_text,
             font_size=IP_FONT_SIZE,
             align="center",
             vertical_align="bottom",
@@ -137,7 +146,14 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
             spacing=1,
             wrap=False,
         )
+        self.updating_header = self.create_child(
+            Text,
+            text=UPDATING_HEADER,
+            font_size=IP_FONT_SIZE,
+            wrap=False,
+        )
         self.create_interval(self.update_behind_portal, 3)
+        self.create_interval(self.update_updating, 1)
 
         # setup battery callbacks
         self._on_capacity_change = lambda _: self.update_battery_properties()
@@ -168,13 +184,33 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
     def update_behind_portal(self):
         self.state.update({"behind_portal": is_behind_portal()})
 
+    def update_updating(self):
+        # change the hidden line, then swap lines and header in one update
+        status = update_status.tracker.status
+        if status.busy:
+            self.progress_text.state.update({"text": status.short_text})
+        elif (
+            self.state["updating"]
+            or monotonic() - self._ip_read_at >= IP_REFRESH_SECONDS
+        ):
+            self.ip_text.state.update({"text": get_ip()})
+            self._ip_read_at = monotonic()
+        self.state.update({"updating": status.busy})
+
     def update_battery_properties(self):
         self.capacity_text.state.update({"text": get_capacity_text()})
         self.battery_image.state.update({"image_path": get_battery_image_path()})
         self.state.update({"capacity_size": get_capacity_size()})
 
     def render(self, image):
-        BATTERY_OFFSET = -10  # offset from the vertical center of the page
+        BATTERY_OFFSET = -15  # offset from the vertical center of the page
+        # the text rows below sit as they did with the battery 5px lower
+        BATTERY_BOTTOM = (
+            offset_pos_for_vertical_center(image.height, BATTERY_SIZE[1])
+            + BATTERY_OFFSET
+            + 5
+            + BATTERY_SIZE[1]
+        )
         BATTERY_TOP = (
             offset_pos_for_vertical_center(image.height, BATTERY_SIZE[1])
             + BATTERY_OFFSET
@@ -183,17 +219,34 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
             offset_pos_for_vertical_center(image.height, MAX_CAPACITY_SIZE[1])
             + BATTERY_OFFSET
         )
-        IP_TEXT_TOP = BATTERY_TOP + BATTERY_SIZE[1] + ROW_SPACING
-        HINT_TOP = BATTERY_TOP + BATTERY_SIZE[1] + SIGN_IN_HINT_MARGIN_TOP
+        IP_TEXT_TOP = BATTERY_BOTTOM + ROW_SPACING
+        HEADER_TOP = BATTERY_BOTTOM + UPDATING_HEADER_SPACING
+        if self.state["updating"]:
+            IP_TEXT_TOP = HEADER_TOP + IP_FONT_SIZE + UPDATING_ROW_SPACING
+        HINT_TOP = BATTERY_BOTTOM + SIGN_IN_HINT_MARGIN_TOP
 
         BATTERY_POS = (BATTERY_LEFT, BATTERY_TOP)
         CAPACITY_POS = (CAPACITY_LEFT, CAPACITY_TOP)
         CAPACITY_TEXT_POS = (CAPACITY_TEXT_LEFT, BATTERY_TOP)
         IP_TEXT_POS = (IP_TEXT_LEFT, IP_TEXT_TOP)
 
+        updating = self.state["updating"] and not self.state["behind_portal"]
+        header = (
+            [
+                layer(
+                    self.updating_header.render,
+                    size=(image.width, IP_FONT_SIZE),
+                    pos=(IP_TEXT_LEFT, HEADER_TOP),
+                )
+            ]
+            if updating
+            else []
+        )
+
         return apply_layers(
             image,
-            [
+            header
+            + [
                 layer(self.battery_image.render, size=BATTERY_SIZE, pos=BATTERY_POS),
                 layer(rectangle, size=self.state["capacity_size"], pos=CAPACITY_POS),
                 layer(
@@ -209,7 +262,11 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
                     )
                     if self.state["behind_portal"]
                     else layer(
-                        self.ip_text.render,
+                        (
+                            self.progress_text.render
+                            if self.state["updating"]
+                            else self.ip_text.render
+                        ),
                         size=(image.width, IP_FONT_SIZE),
                         pos=IP_TEXT_POS,
                     )

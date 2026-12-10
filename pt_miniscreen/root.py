@@ -1,5 +1,6 @@
 import logging
 from configparser import ConfigParser
+from functools import partial
 from os import path
 from pathlib import Path
 from threading import Thread
@@ -29,6 +30,7 @@ from pt_miniscreen.pages.root.projects import (
 )
 from pt_miniscreen.pages.root.screensaver import StarfieldScreensaver
 from pt_miniscreen.pages.root.settings_menu import SettingsMenuPage
+from pt_miniscreen.pages.root.update_complete import UpdateCompletePopup
 from pt_miniscreen.pages.root.wifi_sign_in import WifiSignInPopup
 from pt_miniscreen.pages.root.system_menu import SystemMenuPage
 from pt_miniscreen.utils import ButtonEvents, get_image_file_path
@@ -137,7 +139,7 @@ class RootComponent(Component):
         if isinstance(self.active_component, HasGutterIcons):
 
             def top_gutter_icon():
-                if self.stack.active_index != 0:
+                if self.stack.active_index != 0 and not self.showing_update_complete:
                     return get_image_file_path("gutter/left_arrow.png")
                 return self.active_component.top_gutter_icon()
 
@@ -183,7 +185,8 @@ class RootComponent(Component):
 
                     # Check that the instantiated component (not the partial) is Poppable
                     if isinstance(self.active_component, Poppable):
-                        self.active_component.set_pop(self.stack.pop)
+                        page = self.active_component
+                        page.set_pop(partial(self._pop_page, page))
 
                     return
 
@@ -220,6 +223,11 @@ class RootComponent(Component):
         finally:
             self._set_gutter_icons()
 
+    def _pop_page(self, page, elements=1):
+        # a page's own timer mustn't pop a popup shown over it
+        if self.active_component is page:
+            self.stack.pop(elements=elements)
+
     @property
     def showing_wifi_sign_in(self):
         return isinstance(self.active_component, WifiSignInPopup)
@@ -228,7 +236,11 @@ class RootComponent(Component):
         """Pops up the sign-in steps; False if the miniscreen is busy."""
         if self.showing_wifi_sign_in:
             return True
-        if self.is_project_page or self.stack.state["active_transition"] is not None:
+        if (
+            self.is_project_page
+            or self.showing_update_complete
+            or self.stack.state["active_transition"] is not None
+        ):
             return False
         self.stack.push(WifiSignInPopup)
         self._set_gutter_icons()
@@ -240,6 +252,39 @@ class RootComponent(Component):
 
     def close_wifi_sign_in(self):
         if self.showing_wifi_sign_in:
+            self.stack.pop()
+            self._set_gutter_icons()
+
+    @property
+    def showing_update_complete(self):
+        return isinstance(self.active_component, UpdateCompletePopup)
+
+    def show_update_complete(self, restart_required):
+        """Says the update finished; False if the miniscreen is busy."""
+        if self.showing_update_complete:
+            if self.active_component.restart_required or not restart_required:
+                return True
+            # a later update needs the restart this popup doesn't ask for
+            self.stack.pop()
+        if (
+            self.is_project_page
+            or self.showing_wifi_sign_in
+            or self.stack.state["active_transition"] is not None
+        ):
+            return False
+        self.stack.push(
+            partial(
+                UpdateCompletePopup,
+                restart_required=restart_required,
+                on_continue=self.close_update_complete,
+                on_restart_refused=self._set_gutter_icons,
+            )
+        )
+        self._set_gutter_icons()
+        return self.showing_update_complete
+
+    def close_update_complete(self):
+        if self.showing_update_complete:
             self.stack.pop()
             self._set_gutter_icons()
 
