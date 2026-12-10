@@ -261,7 +261,7 @@ def test_tracker_shows_no_completion_after_a_failed_install(device):
     assert tracker.poll(now=device.start + 10) == UpdateStatus()
 
 
-def test_tracker_shows_preparing_before_the_monitor_sets_the_hold(device):
+def test_tracker_shows_preparing_once_the_run_logs_its_start(device):
     tracker = update_status.UpdateTracker()
     device.processes = [
         (device.start, ["/usr/bin/python3", "/usr/bin/unattended-upgrade"])
@@ -431,6 +431,10 @@ def test_a_quick_poll_runs_no_slow_look_ups(device, mocker):
     tracker = update_status.UpdateTracker()
     # the size is unknown until looked up, as on a normal poll
     assert tracker.poll(quick=True) == UpdateStatus()
+    size.assert_not_called()
+    # the next normal poll still looks it up
+    tracker.poll()
+    size.assert_called_once()
 
     device.processes = [
         (device.start, ["/usr/bin/python3", "/usr/bin/unattended-upgrade"])
@@ -440,8 +444,13 @@ def test_a_quick_poll_runs_no_slow_look_ups(device, mocker):
     tracker = update_status.UpdateTracker()
     assert tracker.poll(now=device.start + 2, quick=True).phase == PLANNING
 
-    for look_up in (size, count, confold):
+    for look_up in (count, confold):
         look_up.assert_not_called()
+
+    # the next normal poll still looks them up
+    tracker.poll(now=device.start + 4)
+    count.assert_called_once()
+    confold.assert_called_once()
 
 
 def test_a_quick_poll_mid_install_reads_no_old_dpkg_logs(device, mocker):
@@ -589,10 +598,7 @@ def test_preparing_ignores_the_download_run_before_this_run_logs(device, mocker)
     device.uu(62, "INFO Starting unattended upgrades script")
     for i in range(5):
         device.uu(63 + i, f"DEBUG Checking: pkg{i}")
-    now = device.start + 68
-    expected = planning_percent(update_status.last_uu_run(), 40, now, True)
-    assert tracker.poll(now=now) == UpdateStatus(PLANNING, expected)
-    assert expected < 50
+    assert tracker.poll(now=device.start + 68) == UpdateStatus(PLANNING, 7)
 
 
 def _apt_says(mocker, stdout):
@@ -661,3 +667,16 @@ def test_apt_checking_what_unattended_upgrade_supports_isnt_an_update(device):
         )
     ]
     assert tracker.poll(now=device.start + 61) == UpdateStatus()
+
+
+def test_a_clock_step_mid_update_keeps_its_progress(device):
+    tracker = update_status.UpdateTracker()
+    argv = ["/usr/bin/python3", "/usr/bin/unattended-upgrade"]
+    device.processes = [(device.start, argv)]
+    device.uu(1, "INFO Starting unattended upgrades script")
+    device.uu(2, "DEBUG Checking: pkg0")
+    assert tracker.poll(now=device.start + 3).phase == PLANNING
+
+    # the first time sync after an offline boot moves a process's start time
+    device.processes = [(device.start + 3600, argv)]
+    assert tracker.poll(now=device.start + 3605).phase == PLANNING

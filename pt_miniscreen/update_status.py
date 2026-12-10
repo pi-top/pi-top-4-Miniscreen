@@ -594,6 +594,7 @@ class UpdateTracker:
         self._upgradable = None
         self._confold = None
         self._install = None
+        self._run = None
         self._shown = {}
         self._apt_daily = False
         self._step_at = 0.0
@@ -654,6 +655,7 @@ class UpdateTracker:
             return UpdateStatus(UPDATING)
 
         self._install = None
+        self._run = None
         self._upgradable = None
         self._upgradable_tried = False
         self._confold = None
@@ -686,9 +688,13 @@ class UpdateTracker:
 
     def _install_step(self, started: float, now: float, quick: bool) -> UpdateStatus:
         run = last_uu_run()
-        # until this run logs its start, the log's last run is an earlier one
-        if run is None or run.start < started - RUN_START_SLACK:
+        # until this run logs its start, the log's last run is an earlier one;
+        # once matched it stays matched, as a clock step moves its process's start
+        if run is None or (
+            run.start != self._run and run.start < started - RUN_START_SLACK
+        ):
             return UpdateStatus(UPDATING)
+        self._run = run.start
         # once planned, apt checks the downloaded packages before dpkg starts
         if not run.planned:
             if not self._upgradable_tried and not quick:

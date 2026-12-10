@@ -2,21 +2,12 @@ from threading import Thread
 
 import pytest
 
-from conftest import setup_app
+from conftest import start_app
 
 
 @pytest.fixture
 def app(mocker):
-    setup_app(mocker)
-    mocker.patch(
-        "pt_miniscreen.pages.root.overview.get_pi_top_ip",
-        return_value="192.168.192.168",
-    )
-
-    from pt_miniscreen.app import App
-
-    app = App()
-    app.start()
+    app = start_app(mocker, ip="192.168.192.168")
     yield app
     app.stop()
 
@@ -27,11 +18,11 @@ def test_a_cancelled_timer_that_still_fires_does_nothing(app):
     # screen stops the draw being undone, so only the guard can stop it
     app.miniscreen.is_active = True
     app._screensaver_due()
-    app.miniscreen.is_active = False
     app.start_dimming_timer()
     dim = app.dimming_timer.function
     app.stop_timers()
     dim()
+    app.miniscreen.is_active = False
     assert not app.root.is_screensaver_running
     assert not app.dimmed
     assert app.screensaver_timer is None

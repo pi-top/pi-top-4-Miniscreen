@@ -2,24 +2,21 @@ from time import sleep
 
 import pytest
 
-from conftest import setup_app
+from conftest import setup_app, start_app
+
+IP = "192.168.192.168"
 
 
 @pytest.fixture
-def miniscreen(mocker):
-    setup_app(mocker)
-    mocker.patch(
-        "pt_miniscreen.pages.root.overview.get_pi_top_ip",
-        return_value="192.168.192.168",
-    )
-
-    from pt_miniscreen.app import App
-
-    mocker.patch.object(App, "UPDATE_POLL", 0.5)
-    app = App()
-    app.start()
-    yield app.miniscreen
+def app(mocker):
+    app = start_app(mocker, ip=IP)
+    yield app
     app.stop()
+
+
+@pytest.fixture
+def miniscreen(app):
+    yield app.miniscreen
 
 
 def test_progress_stays_on_the_overview(miniscreen, update_tracker, snapshot):
@@ -97,17 +94,7 @@ def test_o_continues_without_a_restart(miniscreen, update_tracker, snapshot, moc
 
 @pytest.fixture
 def app_with_short_timeouts(mocker):
-    setup_app(mocker, screensaver_timeout=1)
-    mocker.patch(
-        "pt_miniscreen.pages.root.overview.get_pi_top_ip",
-        return_value="192.168.192.168",
-    )
-
-    from pt_miniscreen.app import App
-
-    mocker.patch.object(App, "UPDATE_POLL", 0.5)
-    app = App()
-    app.start()
+    app = start_app(mocker, screensaver_timeout=1, ip=IP)
     yield app
     app.stop()
 
@@ -144,23 +131,6 @@ def test_an_update_wakes_the_screen(app_with_short_timeouts, update_tracker):
     update_tracker.status = UpdateStatus(DOWNLOADING, 5)
     sleep(1.5)
     assert not app.root.is_screensaver_running
-
-
-@pytest.fixture
-def app(mocker):
-    setup_app(mocker)
-    mocker.patch(
-        "pt_miniscreen.pages.root.overview.get_pi_top_ip",
-        return_value="192.168.192.168",
-    )
-
-    from pt_miniscreen.app import App
-
-    mocker.patch.object(App, "UPDATE_POLL", 0.5)
-    app = App()
-    app.start()
-    yield app
-    app.stop()
 
 
 def test_o_just_after_the_popup_appears_is_not_an_answer(app, update_tracker, mocker):
@@ -348,6 +318,7 @@ def test_an_update_leaves_a_projects_screen_alone(app, update_tracker):
     app.miniscreen._contrast = 100
     update_tracker.status = UpdateStatus(DOWNLOADING, 5)
     sleep(1.5)
+    assert update_tracker.status.phase == DOWNLOADING
     assert app.miniscreen._contrast == 100
     assert app.dimming_timer is None
 
@@ -388,6 +359,7 @@ def test_the_update_popup_waits_for_the_wifi_sign_in(app, update_tracker, portal
     assert app.root.show_wifi_sign_in()
     update_tracker.status = UpdateStatus(COMPLETE, run_id=18.0)
     sleep(1.5)
+    assert update_tracker.status.phase == COMPLETE
     assert app.root.showing_wifi_sign_in
     state["portal"] = False
     app.root.close_wifi_sign_in()
@@ -427,7 +399,8 @@ def test_a_page_closing_itself_leaves_the_popup_over_it(app, update_tracker, moc
     sleep(0.5)
     assert app.root.showing_update_complete
     app.root.close_update_complete()
-    sleep(0.5)
+    sleep(1)
+    assert not app.root.stack.is_popping
     assert app.root.active_component is pairing
     pairing.pop()
     sleep(0.5)

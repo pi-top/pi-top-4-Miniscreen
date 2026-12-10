@@ -148,6 +148,7 @@ class FakeUpdateTracker:
 
     @status.setter
     def status(self, value):
+        # shown by the next poll
         self._next = value
 
     def poll(self, now=None, quick=False):
@@ -192,14 +193,22 @@ def setup_app(mocker, screensaver_timeout=3600):
     freeze_marquee_text(mocker)
 
 
-@pytest.fixture
-def app(mocker):
-    setup_app(mocker)
+def start_app(mocker, screensaver_timeout=3600, ip=None):
+    setup_app(mocker, screensaver_timeout=screensaver_timeout)
+    if ip:
+        mocker.patch("pt_miniscreen.pages.root.overview.get_pi_top_ip", return_value=ip)
 
     from pt_miniscreen.app import App
 
+    mocker.patch.object(App, "UPDATE_POLL", 0.5)
     app = App()
     app.start()
+    return app
+
+
+@pytest.fixture
+def app(mocker):
+    app = start_app(mocker)
 
     yield app
 
