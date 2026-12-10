@@ -56,7 +56,8 @@ CONFOLD_GAP_PER_CHECK_SECOND = 0.6
 CONFOLD_GAP_SECONDS = 3.0
 # checks come at least every 2 s, so a longer pause means that pass is over
 PLAN_CHECKS_OVER_AFTER = 10
-# a run logs its start after its process starts; both times are whole seconds
+# a run logs its start after its process starts, but its log time drops the
+# milliseconds and a process's start time counts from a whole-second boot time
 RUN_START_SLACK = 2
 
 DEFAULT_STEP_SECONDS = 1.0
