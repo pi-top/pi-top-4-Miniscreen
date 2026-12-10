@@ -479,6 +479,7 @@ def test_a_damaged_rotated_dpkg_log_is_skipped(device):
             False,
         ),
         (["/usr/bin/python3"], False),
+        (["/usr/bin/python3", "/usr/bin/unattended-upgrade", "--help"], False),
     ],
 )
 def test_is_uu(argv, expected):
@@ -647,3 +648,16 @@ def test_apt_look_ups_that_fail_give_no_answer(mocker):
     assert update_status.download_total(T0) is None
     assert update_status.count_upgradable() is None
     assert update_status.uses_confold() is False
+
+
+def test_apt_checking_what_unattended_upgrade_supports_isnt_an_update(device):
+    tracker = update_status.UpdateTracker()
+    device.uu(0, "INFO Starting unattended upgrades script")
+    device.uu(5, "INFO No packages found that can be upgraded unattended")
+    device.processes = [
+        (
+            device.start + 60,
+            ["/usr/bin/python3", "/usr/bin/unattended-upgrade", "--help"],
+        )
+    ]
+    assert tracker.poll(now=device.start + 61) == UpdateStatus()

@@ -163,6 +163,9 @@ def _processes() -> List[Tuple[float, List[str]]]:
 
 
 def _is_uu(argv: List[str]) -> bool:
+    # apt's daily script runs it with --help to see what it supports
+    if "--help" in argv:
+        return False
     name = os.path.basename(argv[0])
     if name == "unattended-upgrade":
         return True
