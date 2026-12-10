@@ -188,6 +188,7 @@ def device(mocker, tmp_path):
     )
     mocker.patch.object(update_status, "count_upgradable", return_value=10)
     mocker.patch.object(update_status, "download_total", return_value=1000.0)
+    mocker.patch.object(update_status, "uses_confold", return_value=False)
     device.paths = paths
     return device
 
@@ -482,3 +483,167 @@ def test_a_damaged_rotated_dpkg_log_is_skipped(device):
 )
 def test_is_uu(argv, expected):
     assert update_status._is_uu(argv) == expected
+
+
+def test_tracker_uses_the_confold_model_where_apt_keeps_old_conffiles(device, mocker):
+    confold = mocker.patch.object(update_status, "uses_confold", return_value=True)
+    tracker = update_status.UpdateTracker()
+    device.processes = [
+        (device.start + 10, ["/usr/bin/python3", "/usr/bin/unattended-upgrade", "-d"])
+    ]
+    device.uu(10, "INFO Starting unattended upgrades script")
+    for i in range(5):
+        device.uu(11 + i, f"DEBUG Checking: pkg{i}")
+    assert tracker.poll(now=device.start + 16) == UpdateStatus(PLANNING, 27)
+    tracker.poll(now=device.start + 17)
+    assert confold.call_count == 1
+
+
+def _finished_run(device, packages, progress=True):
+    device.uu(0, "INFO Starting unattended upgrades script")
+    device.uu(5, f"INFO Packages that will be upgraded: {' '.join(packages)}")
+    if progress:
+        device.touch("UU_PROGRESS_FILE", 6)
+    for package in packages:
+        device.dpkg(7, f"status installed {package}:arm64 2")
+    device.uu(9, "INFO All upgrades installed")
+
+
+def test_a_completion_from_before_a_reboot_isnt_news(device):
+    # a reboot clears /run, and with it the progress file, but not the logs
+    tracker = update_status.UpdateTracker()
+    _finished_run(device, ["linux-image-rpi-v8"], progress=False)
+    assert tracker.poll(now=device.start + 10) == UpdateStatus()
+
+    device.touch("UU_PROGRESS_FILE", 6)
+    assert tracker.poll(now=device.start + 10).phase == update_status.COMPLETE
+
+
+def test_an_update_needing_no_restart_doesnt_ask_for_one(device):
+    tracker = update_status.UpdateTracker()
+    _finished_run(device, ["tool"])
+    complete = tracker.poll(now=device.start + 10)
+    assert complete.phase == update_status.COMPLETE
+    assert not complete.restart_required
+
+
+def test_a_restart_asked_for_by_any_package_is_asked_for(device):
+    tracker = update_status.UpdateTracker()
+    _finished_run(device, ["tool"])
+    device.touch("REBOOT_REQUIRED_FILE", 8)
+    assert tracker.poll(now=device.start + 10).restart_required
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "WARNING System is on battery power, stopping",
+        "WARNING System is on metered connection, stopping",
+        "WARNING SIGTERM received, will stop",
+    ],
+)
+def test_tracker_shows_no_completion_after_a_stopped_install(device, message):
+    tracker = update_status.UpdateTracker()
+    device.uu(0, "INFO Starting unattended upgrades script")
+    device.uu(5, "INFO Packages that will be upgraded: tool other")
+    device.touch("UU_PROGRESS_FILE", 6)
+    device.dpkg(7, "status installed tool:arm64 2")
+    device.uu(8, message)
+    assert tracker.poll(now=device.start + 10) == UpdateStatus()
+
+
+def test_a_percentage_never_goes_back_within_a_step(device, mocker):
+    tracker = update_status.UpdateTracker()
+    mocker.patch.object(
+        tracker,
+        "_compute",
+        side_effect=[
+            UpdateStatus(INSTALLING, 40),
+            UpdateStatus(INSTALLING, 30),
+            UpdateStatus(),
+            UpdateStatus(INSTALLING, 10),
+        ],
+    )
+    assert tracker.poll(now=T0) == UpdateStatus(INSTALLING, 40)
+    assert tracker.poll(now=T0 + 1) == UpdateStatus(INSTALLING, 40)
+    # a new update starts again from its own percentage
+    assert tracker.poll(now=T0 + 100) == UpdateStatus()
+    assert tracker.poll(now=T0 + 101) == UpdateStatus(INSTALLING, 10)
+
+
+def test_preparing_ignores_the_download_run_before_this_run_logs(device, mocker):
+    mocker.patch.object(update_status, "uses_confold", return_value=True)
+    mocker.patch.object(update_status, "count_upgradable", return_value=40)
+    tracker = update_status.UpdateTracker()
+    # apt's daily download step can run unattended-upgrade --download-only
+    device.uu(0, "INFO Starting unattended upgrades script")
+    for i in range(40):
+        device.uu(1 + i, f"DEBUG Checking: pkg{i}")
+    device.processes = [
+        (device.start + 60, ["/usr/bin/python3", "/usr/bin/unattended-upgrade", "-d"])
+    ]
+    # the install run's process is up, but it hasn't logged its start yet
+    assert tracker.poll(now=device.start + 61) == UpdateStatus(UPDATING)
+
+    device.uu(62, "INFO Starting unattended upgrades script")
+    for i in range(5):
+        device.uu(63 + i, f"DEBUG Checking: pkg{i}")
+    now = device.start + 68
+    expected = planning_percent(update_status.last_uu_run(), 40, now, True)
+    assert tracker.poll(now=now) == UpdateStatus(PLANNING, expected)
+    assert expected < 50
+
+
+def _apt_says(mocker, stdout):
+    return mocker.patch(
+        "pt_miniscreen.update_status.subprocess.run",
+        return_value=mocker.Mock(stdout=stdout),
+    )
+
+
+@pytest.mark.parametrize(
+    "out, total",
+    [
+        ("Need to get 168 MB of archives.\n", 168e6),
+        # what's left to get, of the whole
+        ("Need to get 12.3 MB/45.6 MB of archives.\n", 12.3e6),
+        ("Need to get 1,234 kB of archives.\n", 1234e3),
+        ("Need to get 0 B/5 MB of archives.\n", 0.0),
+        ("Reading package lists...\n", None),
+    ],
+)
+def test_download_total_reads_the_size_apt_said(mocker, out, total):
+    _apt_says(mocker, out)
+    expected = None if total is None else pytest.approx(total)
+    assert update_status.download_total(T0) == expected
+
+
+def test_count_upgradable_counts_apts_list(mocker):
+    _apt_says(
+        mocker,
+        "Listing...\n"
+        "tool/stable 2 all [upgradable from: 1]\n"
+        "other/stable 3 armhf [upgradable from: 2]\n",
+    )
+    assert update_status.count_upgradable() == 2
+
+
+@pytest.mark.parametrize(
+    "out, confold",
+    [
+        ('DPkg::Options "";\nDPkg::Options:: "--force-confold";\n', True),
+        ('DPkg::Options "";\n', False),
+    ],
+)
+def test_uses_confold_reads_apts_options(mocker, out, confold):
+    _apt_says(mocker, out)
+    assert update_status.uses_confold() is confold
+
+
+def test_apt_look_ups_that_fail_give_no_answer(mocker):
+    mocker.patch(
+        "pt_miniscreen.update_status.subprocess.run", side_effect=FileNotFoundError
+    )
+    assert update_status.download_total(T0) is None
+    assert update_status.count_upgradable() is None
+    assert update_status.uses_confold() is False

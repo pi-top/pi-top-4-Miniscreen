@@ -134,13 +134,26 @@ def setup(mocker):
 
 
 class FakeUpdateTracker:
+    """Like the real tracker, a status set by a test shows once it's polled."""
+
     def __init__(self):
         from pt_miniscreen.update_status import UpdateStatus
 
-        self.status = UpdateStatus()
+        self._next = self._polled = UpdateStatus()
+        self.polls = []
+
+    @property
+    def status(self):
+        return self._polled
+
+    @status.setter
+    def status(self, value):
+        self._next = value
 
     def poll(self, now=None, quick=False):
-        return self.status
+        self.polls.append(quick)
+        self._polled = self._next
+        return self._polled
 
 
 @pytest.fixture(autouse=True)
@@ -151,6 +164,25 @@ def update_tracker(mocker, tmp_path):
         "pt_miniscreen.update_status.COMPLETIONS_FILE", str(tmp_path / "completions")
     )
     return tracker
+
+
+@pytest.fixture
+def portal(mocker):
+    state = {"portal": False, "hotspot": {}}
+    mocker.patch(
+        "pt_miniscreen.network_status.get_connectivity",
+        side_effect=lambda check_now=False: "portal" if state["portal"] else "full",
+    )
+    mocker.patch(
+        "pt_miniscreen.pages.root.wifi_sign_in.get_ap_mode_status",
+        side_effect=lambda: state["hotspot"],
+    )
+    run = mocker.patch("pt_miniscreen.pages.root.wifi_sign_in.run_command")
+    yield state, run
+
+    from pt_miniscreen import network_status
+
+    network_status._last["portal"] = False
 
 
 def setup_app(mocker, screensaver_timeout=3600):

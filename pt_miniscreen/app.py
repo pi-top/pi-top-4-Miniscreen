@@ -102,7 +102,7 @@ class App(BaseApp):
         self.behind_portal = False
         self._sign_in_shown = False
         self._sign_in_awake_since = None
-        self._sign_in_stop = Event()
+        self._stop_watchers = Event()
         Thread(target=self._watch_wifi_sign_in, daemon=True).start()
 
         self._last_button_at = None
@@ -158,7 +158,7 @@ class App(BaseApp):
         self.brighten()
 
     def _watch_wifi_sign_in(self):
-        while not self._sign_in_stop.wait(self.WIFI_SIGN_IN_POLL):
+        while not self._stop_watchers.wait(self.WIFI_SIGN_IN_POLL):
             try:
                 self._check_wifi_sign_in()
             except Exception as e:
@@ -188,7 +188,7 @@ class App(BaseApp):
                 Timer(self.WIFI_SIGNED_IN_SECONDS, self.root.close_wifi_sign_in).start()
 
     def _watch_update(self):
-        while not self._sign_in_stop.wait(self.UPDATE_POLL):
+        while not self._stop_watchers.wait(self.UPDATE_POLL):
             try:
                 self._check_update(update_status.tracker.poll())
             except Exception as e:
@@ -280,8 +280,8 @@ class App(BaseApp):
             self.stop(e)
 
     def stop(self, error=None):
-        if hasattr(self, "_sign_in_stop"):
-            self._sign_in_stop.set()
+        if hasattr(self, "_stop_watchers"):
+            self._stop_watchers.set()
         super().stop(error)
         self.stop_timers()
 

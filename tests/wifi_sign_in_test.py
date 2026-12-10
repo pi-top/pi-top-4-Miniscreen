@@ -8,25 +8,6 @@ HOTSPOT = {"state": "Active", "ssid": "pi-top-7FF2", "passphrase": "4u4szauo"}
 
 
 @pytest.fixture
-def portal(mocker):
-    state = {"portal": False, "hotspot": {}}
-    mocker.patch(
-        "pt_miniscreen.network_status.get_connectivity",
-        side_effect=lambda check_now=False: "portal" if state["portal"] else "full",
-    )
-    mocker.patch(
-        "pt_miniscreen.pages.root.wifi_sign_in.get_ap_mode_status",
-        side_effect=lambda: state["hotspot"],
-    )
-    run = mocker.patch("pt_miniscreen.pages.root.wifi_sign_in.run_command")
-    yield state, run
-
-    from pt_miniscreen import network_status
-
-    network_status._last["portal"] = False
-
-
-@pytest.fixture
 def miniscreen(mocker, portal):
     setup_app(mocker)
 

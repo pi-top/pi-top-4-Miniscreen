@@ -56,8 +56,8 @@ CONFOLD_GAP_PER_CHECK_SECOND = 0.6
 CONFOLD_GAP_SECONDS = 3.0
 # checks come at least every 2 s, so a longer pause means that pass is over
 PLAN_CHECKS_OVER_AFTER = 10
-# the monitor sets the hold a few seconds after unattended-upgrades starts
-RUN_MATCHES_HOLD = 300
+# a run logs its start after its process starts; both times are whole seconds
+RUN_START_SLACK = 2
 
 DEFAULT_STEP_SECONDS = 1.0
 # share of the install % from time estimates; the rest counts packages done, so a
@@ -72,6 +72,8 @@ STOP_MARKERS = (
     "Installing the upgrades failed",
     "SIGTERM received",
     "Upgrade was interrupted",
+    "System is on battery power, stopping",
+    "System is on metered connection, stopping",
 )
 RESTART_PACKAGES = re.compile(r"^(linux-image-|raspi-firmware$|raspberrypi-kernel$)")
 
@@ -105,20 +107,16 @@ class UpdateStatus:
         return f"{label} {self.percent}%"
 
 
-def _parse_time(text: str, fmt: str) -> Optional[float]:
-    try:
-        return datetime.strptime(text, fmt).timestamp()
-    except ValueError:
-        return None
-
-
 LOG_TIME = "%Y-%m-%d %H:%M:%S"
 
 
 @lru_cache(maxsize=4096)
 def _log_time(text: str) -> Optional[float]:
     # log lines share seconds, and strptime is most of the cost of a dpkg log
-    return _parse_time(text, LOG_TIME)
+    try:
+        return datetime.strptime(text, LOG_TIME).timestamp()
+    except ValueError:
+        return None
 
 
 def _mtime(path: str) -> Optional[float]:
@@ -593,11 +591,9 @@ class UpdateTracker:
         self._confold = None
         self._install = None
         self._shown = {}
-        self._completed_run = None
         self._apt_daily = False
         self._step_at = 0.0
         self._going_at = 0.0
-        self._quick = False
         self._upgradable_tried = False
 
     @property
@@ -608,14 +604,11 @@ class UpdateTracker:
     def poll(self, now: Optional[float] = None, quick: bool = False) -> UpdateStatus:
         """quick: skip the slow look-ups (apt, journal), as on start."""
         now = time.time() if now is None else now
-        self._quick = quick
         try:
-            status = self._compute(now)
+            status = self._compute(now, quick)
         except Exception as e:
             logger.error(f"Couldn't read the update status: {e}")
             status = UpdateStatus(UPDATING if is_updating() else IDLE)
-        finally:
-            self._quick = False
 
         if status.phase in STEPS:
             self._step_at = self._going_at = now
@@ -640,7 +633,7 @@ class UpdateTracker:
             self._status = status
         return status
 
-    def _compute(self, now: float) -> UpdateStatus:
+    def _compute(self, now: float, quick: bool) -> UpdateStatus:
         processes = _processes()
         self._apt_daily = any(
             os.path.basename(a) == "apt.systemd.daily"
@@ -649,15 +642,11 @@ class UpdateTracker:
         )
         uu = [(start, argv) for start, argv in processes if _is_uu(argv)]
         apt = [(start, argv) for start, argv in processes if _is_apt(argv)]
-        hold_since = _mtime(UPDATE_HOLD_FILE)
 
-        # the monitor sets the hold up to ~10 s after unattended-upgrade starts
         installs = [start for start, a in uu if "--download-only" not in a]
         if installs:
-            return self._install_step(
-                hold_since if hold_since is not None else min(installs), now
-            )
-        if hold_since is not None and apt:
+            return self._install_step(min(installs), now, quick)
+        if is_updating() and apt:
             return UpdateStatus(UPDATING)
 
         self._install = None
@@ -666,7 +655,7 @@ class UpdateTracker:
         self._confold = None
         downloads = [start for start, argv in apt if _is_apt_download(argv)]
         if downloads:
-            return self._download_step(min(downloads), now)
+            return self._download_step(min(downloads), now, quick)
         self._download = None
         if uu:
             run = last_uu_run()
@@ -675,12 +664,12 @@ class UpdateTracker:
             return UpdateStatus()
         return self._completion(now)
 
-    def _download_step(self, since: float, now: float) -> UpdateStatus:
+    def _download_step(self, since: float, now: float, quick: bool) -> UpdateStatus:
         if self._download is None or self._download[0] != since:
             self._download = (since, None, None)
         _, total, tried_at = self._download
         retry = tried_at is None or now - tried_at >= DOWNLOAD_RETRY_SECONDS
-        if total is None and self._quick:
+        if total is None and quick:
             return UpdateStatus()
         if total is None and retry:
             total = download_total(since)
@@ -691,16 +680,17 @@ class UpdateTracker:
             DOWNLOADING, int(min(99.0, 100.0 * downloaded_bytes(since) / total))
         )
 
-    def _install_step(self, hold_since: float, now: float) -> UpdateStatus:
+    def _install_step(self, started: float, now: float, quick: bool) -> UpdateStatus:
         run = last_uu_run()
-        if run is None or run.start < hold_since - RUN_MATCHES_HOLD:
+        # until this run logs its start, the log's last run is an earlier one
+        if run is None or run.start < started - RUN_START_SLACK:
             return UpdateStatus(UPDATING)
         # once planned, apt checks the downloaded packages before dpkg starts
         if not run.planned:
-            if not self._upgradable_tried and not self._quick:
+            if not self._upgradable_tried and not quick:
                 self._upgradable = count_upgradable()
                 self._upgradable_tried = True
-            if self._confold is None and not self._quick:
+            if self._confold is None and not quick:
                 self._confold = uses_confold()
             return UpdateStatus(
                 PLANNING,
@@ -708,7 +698,7 @@ class UpdateTracker:
             )
 
         if self._install is None or self._install[0] != run.start:
-            if self._quick:
+            if quick:
                 return UpdateStatus(INSTALLING)
             history = package_history(_dpkg_lines(glob.glob(DPKG_LOGS)))
             self._install = (run.start, InstallEstimate(run.planned, history))

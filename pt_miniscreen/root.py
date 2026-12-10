@@ -185,7 +185,8 @@ class RootComponent(Component):
 
                     # Check that the instantiated component (not the partial) is Poppable
                     if isinstance(self.active_component, Poppable):
-                        self.active_component.set_pop(self.stack.pop)
+                        page = self.active_component
+                        page.set_pop(partial(self._pop_page, page))
 
                     return
 
@@ -221,6 +222,11 @@ class RootComponent(Component):
                 self.stack.pop()
         finally:
             self._set_gutter_icons()
+
+    def _pop_page(self, page, elements=1):
+        # a page's own timer mustn't pop a popup shown over it
+        if self.active_component is page:
+            self.stack.pop(elements=elements)
 
     @property
     def showing_wifi_sign_in(self):
