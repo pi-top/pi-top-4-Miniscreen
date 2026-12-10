@@ -1,3 +1,9 @@
+pi-top-4-miniscreen (7.13.0-1) bookworm; urgency=medium
+
+  * Show update progress on the miniscreen, and say when an update has finished (#382)
+
+ -- pi-top <deb-maintainers@pi-top.com>  Thu, 10 Dec 2026 19:13:04 +0000
+
 pi-top-4-miniscreen (7.12.0-1) bookworm; urgency=medium
 
   * Name GitHub releases after their tag and add changelog notes (#376)
