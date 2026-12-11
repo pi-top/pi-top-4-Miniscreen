@@ -15,9 +15,11 @@ CHECK_NOW = "nmcli networking connectivity check"
 CONFIRM_HOST = "further.pi-top.com"
 CONFIRM_TIMEOUT = 5
 CONFIRM_EVERY = 300
+# a failure can be a clock not yet synced or a blip, so it's retried sooner
+RETRY_FAILED_AFTER = 30
 
 _last = {"portal": False, "online": False}
-_confirmed: Dict[str, Any] = {"at": None, "online": False}
+_confirmed: Dict[str, Any] = {"until": None, "online": False}
 
 
 def get_connectivity(check_now: bool = False) -> str:
@@ -53,11 +55,18 @@ def reaches_pi_top() -> bool:
         connection.close()
 
 
-def _confirmed_online() -> bool:
-    at = _confirmed["at"]
-    if at is None or monotonic() - at >= CONFIRM_EVERY:
-        _confirmed["online"] = reaches_pi_top()
-        _confirmed["at"] = monotonic()
+def _confirmed_online(check_now: bool) -> bool:
+    until = _confirmed["until"]
+    if (
+        until is None
+        or monotonic() >= until
+        or (check_now and not _confirmed["online"])
+    ):
+        online = reaches_pi_top()
+        _confirmed["online"] = online
+        _confirmed["until"] = monotonic() + (
+            CONFIRM_EVERY if online else RETRY_FAILED_AFTER
+        )
     return bool(_confirmed["online"])
 
 
@@ -65,9 +74,9 @@ def needs_sign_in(check_now: bool = False) -> bool:
     connectivity = get_connectivity(check_now)
     if connectivity == "portal":
         # web filters answer NetworkManager's plain HTTP check like a portal
-        online = _confirmed_online()
+        online = _confirmed_online(check_now)
     else:
-        _confirmed["at"] = None
+        _confirmed["until"] = None
         online = connectivity == "full"
     _last["portal"] = connectivity == "portal" and not online
     _last["online"] = online

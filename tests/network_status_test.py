@@ -124,7 +124,7 @@ def test_online_only_with_full_connectivity(run_command, mocker):
     reaches.assert_not_called()
 
 
-def test_the_https_check_is_kept_for_5_minutes_while_portal(run_command, mocker):
+def test_a_good_https_check_is_kept_for_5_minutes(run_command, mocker):
     from pt_miniscreen import network_status
 
     now = {"value": 1000.0}
@@ -140,6 +140,44 @@ def test_the_https_check_is_kept_for_5_minutes_while_portal(run_command, mocker)
     reaches.return_value = False
     now["value"] += 1
     assert network_status.needs_sign_in() is True
+    assert reaches.call_count == 2
+
+
+def test_a_failed_https_check_is_retried_after_30_seconds(run_command, mocker):
+    from pt_miniscreen import network_status
+
+    now = {"value": 1000.0}
+    mocker.patch.object(network_status, "monotonic", side_effect=lambda: now["value"])
+    # e.g. the clock before NTP: "certificate is not yet valid"
+    reaches = mocker.patch.object(network_status, "reaches_pi_top", return_value=False)
+    run_command.return_value = "portal"
+
+    assert network_status.needs_sign_in() is True
+    now["value"] += 29
+    assert network_status.needs_sign_in() is True
+    assert reaches.call_count == 1
+
+    reaches.return_value = True
+    now["value"] += 1
+    assert network_status.needs_sign_in() is False
+    assert reaches.call_count == 2
+
+
+def test_check_now_rechecks_a_failure_but_not_a_success(run_command, mocker):
+    from pt_miniscreen import network_status
+
+    now = {"value": 1000.0}
+    mocker.patch.object(network_status, "monotonic", side_effect=lambda: now["value"])
+    reaches = mocker.patch.object(network_status, "reaches_pi_top", return_value=False)
+    run_command.return_value = "portal"
+
+    assert network_status.needs_sign_in() is True
+    # the sign-in steps are on screen
+    reaches.return_value = True
+    assert network_status.needs_sign_in(check_now=True) is False
+    assert reaches.call_count == 2
+
+    network_status.needs_sign_in(check_now=True)
     assert reaches.call_count == 2
 
 

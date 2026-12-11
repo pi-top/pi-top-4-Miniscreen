@@ -202,7 +202,7 @@ def test_a_hotspot_the_popup_started_is_turned_off_after_a_restart(
     from pt_miniscreen import network_status
 
     network_status._last.update({"portal": False, "online": False})
-    network_status._confirmed.update({"at": None, "online": False})
+    network_status._confirmed.update({"until": None, "online": False})
     assert os.path.exists(wifi_sign_in.HOTSPOT_STARTED_FILE)
     app = start_sign_in_app(mocker)
     try:
