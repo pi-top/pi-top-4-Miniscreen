@@ -231,6 +231,30 @@ def test_a_start_that_failed_part_way_is_kept(hotspot):
     assert wifi_sign_in.hotspot_started()
 
 
+def test_an_old_failed_stop_does_not_hold_back_a_new_hotspot(hotspot, mocker):
+    from pt_miniscreen import actions
+    from pt_miniscreen.pages.root import wifi_sign_in
+
+    state, run = hotspot
+    state["restored_at_boot"](True)
+    run.side_effect = Exception("exit 1")
+    wifi_sign_in.stop_hotspot_if_started()
+    assert wifi_sign_in.hotspot_started()
+
+    # the settings toggle takes it over, then the popup starts a new one
+    mocker.patch.object(actions, "run_command")
+    mocker.patch.object(actions, "get_ap_mode_status", return_value={})
+    actions.change_wifi_mode()
+    run.side_effect = None
+    wifi_sign_in.start_hotspot()
+    run.reset_mock()
+    wifi_sign_in.stop_hotspot_if_started()
+    assert [c.args[0] for c in run.call_args_list] == [
+        "/usr/bin/wifi-ap-sta stop",
+        "/usr/bin/wifi-ap-sta disable",
+    ]
+
+
 def test_the_check_skips_while_a_start_or_stop_runs(hotspot):
     from pt_miniscreen.pages.root import wifi_sign_in
 

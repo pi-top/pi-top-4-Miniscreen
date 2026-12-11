@@ -56,6 +56,8 @@ def forget_hotspot_started():
 
 def start_hotspot():
     with _hotspot_lock:
+        # the back-off is the old record's; this is the only place one is written
+        _stop_failed_at["value"] = None
         try:
             os.makedirs(os.path.dirname(HOTSPOT_STARTED_FILE), exist_ok=True)
             open(HOTSPOT_STARTED_FILE, "w").close()
@@ -82,7 +84,6 @@ def stop_hotspot_if_started():
             logger.error(f"Couldn't stop the hotspot: {e}")
             _stop_failed_at["value"] = monotonic()
             return
-        _stop_failed_at["value"] = None
         forget_hotspot_started()
 
 
