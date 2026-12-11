@@ -1,6 +1,7 @@
 import logging
 import os
 from threading import Lock, Thread
+from time import monotonic
 
 from pitop.common.command_runner import run_command
 from pitop.common.sys_info import get_ap_mode_status
@@ -19,6 +20,9 @@ FONT_SIZE = 10
 HOTSPOT_STARTED_FILE = "/var/lib/pt-miniscreen/hotspot-started"
 # a stop waits for a start still running
 _hotspot_lock = Lock()
+# a stop that failed is retried, but not on every check
+RETRY_STOP_AFTER = 60
+_stop_failed_at = {"value": None}
 # `wifi-ap-sta start` writes this so NetworkManager brings the hotspot back each
 # time it starts; only `stop` and `disable` remove it
 HOTSPOT_RESTORED_FILE = (
@@ -63,13 +67,18 @@ def stop_hotspot_if_started():
     with _hotspot_lock:
         if not hotspot_started():
             return
+        failed_at = _stop_failed_at["value"]
+        if failed_at is not None and monotonic() - failed_at < RETRY_STOP_AFTER:
+            return
         try:
             run_command("/usr/bin/wifi-ap-sta stop", timeout=30)
             run_command("/usr/bin/wifi-ap-sta disable", timeout=30)
         except Exception as e:
-            # kept, so the next check tries again
+            # kept, so a later check tries again
             logger.error(f"Couldn't stop the hotspot: {e}")
+            _stop_failed_at["value"] = monotonic()
             return
+        _stop_failed_at["value"] = None
         forget_hotspot_started()
 
 

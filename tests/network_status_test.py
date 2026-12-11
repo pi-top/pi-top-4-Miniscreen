@@ -109,6 +109,7 @@ def test_a_failed_stop_is_tried_again(mocker, failing):
 
     run.fail = False
     run.reset_mock()
+    wifi_sign_in._stop_failed_at["value"] -= wifi_sign_in.RETRY_STOP_AFTER
     wifi_sign_in.stop_hotspot_if_started()
     assert [c.args[0] for c in run.call_args_list] == [
         "/usr/bin/wifi-ap-sta stop",
@@ -228,7 +229,7 @@ def test_the_check_skips_while_a_start_or_stop_runs(hotspot):
     assert not wifi_sign_in._hotspot_lock.locked()
 
 
-def test_a_stop_that_keeps_failing_is_tried_until_it_works(hotspot):
+def test_a_stop_that_keeps_failing_is_tried_until_it_works(hotspot, mocker):
     from pt_miniscreen.pages.root import wifi_sign_in
 
     state, run = hotspot
@@ -242,14 +243,18 @@ def test_a_stop_that_keeps_failing_is_tried_until_it_works(hotspot):
     run.side_effect = run_command
     run.fail = True
     run.reset_mock()
-    # every 5 s check while online, for well over a minute
-    for _ in range(20):
+    clock = {"now": 1000.0}
+    mocker.patch.object(wifi_sign_in, "monotonic", side_effect=lambda: clock["now"])
+    # every 5 s check while online, for over 10 minutes: tried once a minute
+    for _ in range(130):
         wifi_sign_in.stop_hotspot_if_started()
         wifi_sign_in.forget_hotspot_if_gone()
+        clock["now"] += 5
     assert wifi_sign_in.hotspot_started()
-    assert run.call_count == 20
+    assert run.call_count == 11
 
     run.fail = False
+    clock["now"] += wifi_sign_in.RETRY_STOP_AFTER
     wifi_sign_in.stop_hotspot_if_started()
     assert not wifi_sign_in.hotspot_started()
 
