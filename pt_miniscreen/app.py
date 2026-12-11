@@ -10,8 +10,8 @@ from pitop.system.pitop import Pitop
 
 
 from .core import App as BaseApp
-from .network_status import needs_sign_in
-from .pages.root.wifi_sign_in import stop_hotspot_if_started
+from .network_status import is_online, needs_sign_in
+from .pages.root.wifi_sign_in import forget_hotspot_if_gone, stop_hotspot_if_started
 from .root import RootComponent
 from . import update_status
 from .update_status import COMPLETE, DOWNLOADING, INSTALLING, STEPS
@@ -174,6 +174,7 @@ class App(BaseApp):
         self.behind_portal = portal
 
         self._keep_sign_in_awake()
+        forget_hotspot_if_gone()
 
         # pop up once per portal, retrying while the miniscreen is busy
         if portal and not self._sign_in_shown and not self.user_has_control:
@@ -186,6 +187,9 @@ class App(BaseApp):
             if self.root.showing_wifi_sign_in:
                 self.root.wifi_signed_in()
                 Timer(self.WIFI_SIGNED_IN_SECONDS, self.root.close_wifi_sign_in).start()
+        elif is_online():
+            # started before a restart or reboot
+            stop_hotspot_if_started()
 
     def _watch_update(self):
         while not self._stop_watchers.wait(self.UPDATE_POLL):
