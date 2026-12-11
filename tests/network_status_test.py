@@ -90,6 +90,65 @@ def test_hotspot_is_stopped_only_if_the_popup_started_it(mocker):
     ]
 
 
+@pytest.mark.parametrize("failing", ["stop", "disable"])
+def test_a_failed_stop_is_tried_again(mocker, failing):
+    from pt_miniscreen.pages.root import wifi_sign_in
+
+    def run_command(command, timeout):
+        if command == f"/usr/bin/wifi-ap-sta {failing}" and run.fail:
+            raise Exception("exit 1")
+
+    run = mocker.patch.object(wifi_sign_in, "run_command", side_effect=run_command)
+    run.fail = True
+    wifi_sign_in.start_hotspot()
+
+    wifi_sign_in.stop_hotspot_if_started()
+    assert wifi_sign_in.hotspot_started()
+
+    run.fail = False
+    run.reset_mock()
+    wifi_sign_in.stop_hotspot_if_started()
+    assert [c.args[0] for c in run.call_args_list] == [
+        "/usr/bin/wifi-ap-sta stop",
+        "/usr/bin/wifi-ap-sta disable",
+    ]
+    assert not wifi_sign_in.hotspot_started()
+
+
+def test_a_stop_waits_for_a_start_still_running(mocker):
+    from threading import Event, Thread
+
+    from pt_miniscreen.pages.root import wifi_sign_in
+
+    starting, finish_start = Event(), Event()
+    calls = []
+
+    def run_command(command, timeout):
+        calls.append(command)
+        if command.endswith(" start"):
+            starting.set()
+            finish_start.wait(5)
+
+    mocker.patch.object(wifi_sign_in, "run_command", side_effect=run_command)
+    start = Thread(target=wifi_sign_in.start_hotspot)
+    start.start()
+    assert starting.wait(5)
+    stop = Thread(target=wifi_sign_in.stop_hotspot_if_started)
+    stop.start()
+    stop.join(0.5)
+    assert calls == ["/usr/bin/wifi-ap-sta start"]
+
+    finish_start.set()
+    start.join(5)
+    stop.join(5)
+    assert calls == [
+        "/usr/bin/wifi-ap-sta start",
+        "/usr/bin/wifi-ap-sta stop",
+        "/usr/bin/wifi-ap-sta disable",
+    ]
+    assert not wifi_sign_in.hotspot_started()
+
+
 def test_a_portal_that_https_gets_through_is_not_one(run_command, mocker):
     from pt_miniscreen import network_status
 
