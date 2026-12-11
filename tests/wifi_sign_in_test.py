@@ -384,12 +384,17 @@ def watch_for_dimming(app, seconds):
 
 
 def test_a_slow_failing_https_check_leaves_the_steps_lit(mocker, portal):
+    from pt_miniscreen import network_status
+
+    # 1:10 scale: 5 s poll, 20 s dimming, 30 s retry, 8 s deadline, and a check
+    # taking ~20 s (2 A + 2 AAAA addresses dropped at 5 s each)
+    mocker.patch.object(network_status, "RETRY_FAILED_AFTER", 3)
+    mocker.patch.object(network_status, "CONFIRM_DEADLINE", 0.8)
     state, _ = portal
     checks = []
 
     def slow_fail():
         checks.append(1)
-        # stands for 10-20 s of connect timeouts behind a portal dropping 443
         sleep(1.6)
         return False
 
@@ -399,8 +404,8 @@ def test_a_slow_failing_https_check_leaves_the_steps_lit(mocker, portal):
         state["portal"] = True
         sleep(3)
         assert app.root.showing_wifi_sign_in
-        assert not watch_for_dimming(app, 4)
-        assert len(checks) == 1
+        assert not watch_for_dimming(app, 6)
+        assert len(checks) >= 2
     finally:
         app.stop()
 

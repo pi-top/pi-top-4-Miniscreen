@@ -364,6 +364,53 @@ def test_check_now_keeps_the_https_check_cached(run_command, mocker):
     assert reaches.call_count == 2
 
 
+def test_a_check_past_its_deadline_counts_as_failed(run_command, mocker):
+    from threading import Event
+    from time import monotonic
+
+    from pt_miniscreen import network_status
+
+    release = Event()
+    mocker.patch.object(network_status, "CONFIRM_DEADLINE", 0.3)
+    reaches = mocker.patch.object(
+        network_status, "reaches_pi_top", side_effect=lambda: release.wait(10)
+    )
+    run_command.return_value = "portal"
+
+    started = monotonic()
+    assert network_status.needs_sign_in() is True
+    assert monotonic() - started < 1
+    release.set()
+    reaches.assert_called_once_with()
+
+
+def test_only_one_https_check_runs_at_a_time(run_command, mocker):
+    from threading import Event
+
+    from pt_miniscreen import network_status
+
+    now = {"value": 1000.0}
+    mocker.patch.object(network_status, "monotonic", side_effect=lambda: now["value"])
+    mocker.patch.object(network_status, "CONFIRM_DEADLINE", 0.2)
+    release = Event()
+    reaches = mocker.patch.object(
+        network_status, "reaches_pi_top", side_effect=lambda: release.wait(10)
+    )
+    run_command.return_value = "portal"
+
+    network_status.needs_sign_in()
+    # the retry comes while the first check still hangs
+    now["value"] += network_status.RETRY_FAILED_AFTER
+    assert network_status.needs_sign_in() is True
+    assert reaches.call_count == 1
+
+    release.set()
+    network_status._check["thread"].join(5)
+    now["value"] += network_status.RETRY_FAILED_AFTER
+    network_status.needs_sign_in()
+    assert reaches.call_count == 2
+
+
 def test_the_https_check_is_redone_when_networkmanager_changes(run_command, mocker):
     from pt_miniscreen import network_status
 
