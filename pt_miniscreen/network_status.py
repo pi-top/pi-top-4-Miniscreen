@@ -6,6 +6,8 @@ from typing import Any, Dict
 
 from pitop.common.command_runner import run_command
 
+from .version import __version__
+
 logger = logging.getLogger(__name__)
 
 READ_STATE = "nmcli -t -f CONNECTIVITY general"
@@ -17,6 +19,9 @@ CONFIRM_TIMEOUT = 5
 CONFIRM_EVERY = 300
 # a failure can be a clock not yet synced or a blip, so it's retried sooner
 RETRY_FAILED_AFTER = 30
+USER_AGENT = (
+    "pt-miniscreen" if __version__ == "N/A" else f"pt-miniscreen/{__version__}"
+) + " (connectivity check)"
 
 _last = {"portal": False, "online": False}
 _confirmed: Dict[str, Any] = {"until": None, "online": False}
@@ -45,7 +50,7 @@ def reaches_pi_top() -> bool:
     )
     try:
         # any answer will do; redirects aren't followed
-        connection.request("HEAD", "/")
+        connection.request("HEAD", "/", headers={"User-Agent": USER_AGENT})
         connection.getresponse()
         return True
     except Exception as e:

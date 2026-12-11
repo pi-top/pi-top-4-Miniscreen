@@ -199,7 +199,9 @@ def test_the_https_check_is_redone_when_networkmanager_changes(run_command, mock
 def test_https_check_verifies_the_certificate_and_takes_any_answer(https_check):
     import ssl
 
-    from pt_miniscreen.network_status import reaches_pi_top
+    import re
+
+    from pt_miniscreen.network_status import USER_AGENT, reaches_pi_top
 
     https_check.return_value.request.side_effect = None
     https_check.return_value.getresponse.return_value.status = 302
@@ -211,7 +213,12 @@ def test_https_check_verifies_the_certificate_and_takes_any_answer(https_check):
     assert https_check.call_args.kwargs["timeout"] == 5
     assert context.verify_mode == ssl.CERT_REQUIRED
     assert context.check_hostname is True
-    https_check.return_value.request.assert_called_once_with("HEAD", "/")
+    https_check.return_value.request.assert_called_once_with(
+        "HEAD", "/", headers={"User-Agent": USER_AGENT}
+    )
+    assert re.fullmatch(
+        r"pt-miniscreen(/[^ ]+)? \(connectivity check\)", USER_AGENT
+    )
     https_check.return_value.close.assert_called_once_with()
 
 
