@@ -1,3 +1,4 @@
+import os
 from time import sleep
 
 import pytest
@@ -7,18 +8,29 @@ from conftest import setup_app
 HOTSPOT = {"state": "Active", "ssid": "pi-top-7FF2", "passphrase": "4u4szauo"}
 
 
-@pytest.fixture
-def miniscreen(mocker, portal):
+def start_sign_in_app(mocker):
     setup_app(mocker)
 
     from pt_miniscreen.app import App
 
     mocker.patch.object(App, "WIFI_SIGN_IN_POLL", 0.5)
     mocker.patch.object(App, "WIFI_SIGNED_IN_SECONDS", 1)
+    mocker.patch.object(App, "UPDATE_POLL", 0.5)
     app = App()
     app.start()
-    yield app.miniscreen
+    return app
+
+
+@pytest.fixture
+def sign_in_app(mocker, portal):
+    app = start_sign_in_app(mocker)
+    yield app
     app.stop()
+
+
+@pytest.fixture
+def miniscreen(sign_in_app):
+    yield sign_in_app.miniscreen
 
 
 def test_wifi_sign_in_popup(miniscreen, portal, snapshot):
@@ -106,3 +118,163 @@ def test_popup_keeps_the_screen_awake(app_with_short_timeouts, portal, mocker):
     mocker.patch.object(app, "WIFI_SIGN_IN_KEEP_AWAKE", 0)
     sleep(3)
     assert app.dimmed or app.root.is_screensaver_running
+
+
+@pytest.fixture
+def pairing(mocker):
+    mocker.patch(
+        "pt_miniscreen.pages.root.bluetooth_pairing.get_bluetooth_server_name",
+        return_value="pi-top-1234",
+    )
+    mocker.patch("pt_miniscreen.pages.root.bluetooth_pairing.system")
+
+
+def test_no_sign_in_when_https_gets_through_the_portal(
+    sign_in_app, miniscreen, portal, pairing, mocker, snapshot
+):
+    state, _ = portal
+    mocker.patch(
+        "pt_miniscreen.pages.root.overview.get_pi_top_ip",
+        return_value="192.168.192.168",
+    )
+
+    # a school web filter answers NetworkManager's check
+    state["https"] = True
+    state["portal"] = True
+    sleep(4.5)
+    snapshot.assert_match(miniscreen.device.display_image, "overview.png")
+
+    miniscreen.select_button.release()
+    sleep(1)
+    assert type(sign_in_app.root.active_component).__name__ == "BluetoothPairingPage"
+
+
+def test_update_progress_shows_behind_a_portal(miniscreen, portal, snapshot, mocker):
+    from pt_miniscreen import update_status
+    from pt_miniscreen.update_status import UPDATING, UpdateStatus
+
+    state, _ = portal
+    mocker.patch(
+        "pt_miniscreen.pages.root.overview.get_pi_top_ip",
+        return_value="192.168.192.168",
+    )
+    state["portal"] = True
+    sleep(2)
+    miniscreen.cancel_button.release()
+    sleep(2)
+    snapshot.assert_match(miniscreen.device.display_image, "sign-in-hint.png")
+
+    update_status.tracker.status = UpdateStatus(UPDATING)
+    sleep(3)
+    snapshot.assert_match(miniscreen.device.display_image, "updating.png")
+
+
+def stop_calls(run):
+    return [
+        c
+        for c in run.call_args_list
+        if c.args[0] in ("/usr/bin/wifi-ap-sta stop", "/usr/bin/wifi-ap-sta disable")
+    ]
+
+
+@pytest.mark.parametrize("cleared_by", ["networkmanager", "https"])
+def test_a_hotspot_the_popup_started_is_turned_off_after_a_restart(
+    mocker, portal, cleared_by
+):
+    from pt_miniscreen.pages.root import wifi_sign_in
+
+    state, run = portal
+    state["portal"] = True
+    app = start_sign_in_app(mocker)
+    sleep(2)
+    assert app.root.showing_wifi_sign_in
+    app.miniscreen.select_button.release()
+    sleep(1)
+    run.assert_any_call("/usr/bin/wifi-ap-sta start", timeout=30)
+    state["hotspot"] = HOTSPOT
+    app.stop()
+
+    # the hotspot survives a reboot; the miniscreen starts with the portal gone
+    if cleared_by == "networkmanager":
+        state["portal"] = False
+    else:
+        state["https"] = True
+    from pt_miniscreen import network_status
+
+    network_status._last.update({"portal": False, "online": False})
+    network_status._confirmed.update({"at": None, "online": False})
+    assert os.path.exists(wifi_sign_in.HOTSPOT_STARTED_FILE)
+    app = start_sign_in_app(mocker)
+    try:
+        sleep(2)
+        assert not app.root.showing_wifi_sign_in
+        assert [c.args[0] for c in stop_calls(run)] == [
+            "/usr/bin/wifi-ap-sta stop",
+            "/usr/bin/wifi-ap-sta disable",
+        ]
+        assert not wifi_sign_in.hotspot_started()
+    finally:
+        app.stop()
+
+
+def test_a_hotspot_started_by_an_earlier_run_is_turned_off(mocker, portal):
+    from pt_miniscreen.pages.root import wifi_sign_in
+
+    state, run = portal
+    state["hotspot"] = HOTSPOT
+    open(wifi_sign_in.HOTSPOT_STARTED_FILE, "w").close()
+
+    app = start_sign_in_app(mocker)
+    try:
+        sleep(2)
+        assert [c.args[0] for c in stop_calls(run)] == [
+            "/usr/bin/wifi-ap-sta stop",
+            "/usr/bin/wifi-ap-sta disable",
+        ]
+        assert not os.path.exists(wifi_sign_in.HOTSPOT_STARTED_FILE)
+    finally:
+        app.stop()
+
+
+def test_a_hotspot_the_user_turned_on_is_left_on(miniscreen, portal):
+    state, run = portal
+
+    state["hotspot"] = HOTSPOT
+    state["portal"] = True
+    sleep(2)
+    # it's already on, so O does nothing
+    miniscreen.select_button.release()
+    sleep(1)
+    state["portal"] = False
+    sleep(2)
+
+    run.assert_not_called()
+
+
+def test_the_settings_toggle_takes_over_a_hotspot_the_popup_started(
+    miniscreen, portal, mocker
+):
+    from pt_miniscreen import actions
+    from pt_miniscreen.pages.root import wifi_sign_in
+
+    state, run = portal
+    mocker.patch.object(actions, "run_command")
+    mocker.patch.object(
+        actions, "get_ap_mode_status", side_effect=lambda: state["hotspot"]
+    )
+
+    state["portal"] = True
+    sleep(2)
+    miniscreen.select_button.release()
+    sleep(1)
+    assert wifi_sign_in.hotspot_started()
+
+    # turned off and on again from settings
+    actions.change_wifi_mode()
+    actions.change_wifi_mode()
+    assert not wifi_sign_in.hotspot_started()
+
+    state["hotspot"] = HOTSPOT
+    state["portal"] = False
+    sleep(2)
+    assert stop_calls(run) == []

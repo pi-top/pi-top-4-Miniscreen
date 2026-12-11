@@ -230,7 +230,8 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
         CAPACITY_TEXT_POS = (CAPACITY_TEXT_LEFT, BATTERY_TOP)
         IP_TEXT_POS = (IP_TEXT_LEFT, IP_TEXT_TOP)
 
-        updating = self.state["updating"] and not self.state["behind_portal"]
+        # an update matters more than the sign-in hint
+        updating = self.state["updating"]
         header = (
             [
                 layer(
@@ -260,11 +261,11 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
                         size=(image.width, image.height - HINT_TOP),
                         pos=(0, HINT_TOP),
                     )
-                    if self.state["behind_portal"]
+                    if self.state["behind_portal"] and not updating
                     else layer(
                         (
                             self.progress_text.render
-                            if self.state["updating"]
+                            if updating
                             else self.ip_text.render
                         ),
                         size=(image.width, IP_FONT_SIZE),

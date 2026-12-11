@@ -1,4 +1,5 @@
 import logging
+import os
 from threading import Thread
 
 from pitop.common.command_runner import run_command
@@ -13,8 +14,9 @@ logger = logging.getLogger(__name__)
 
 FONT_SIZE = 10
 
-# set when the popup turned the hotspot on, so it's turned off again after sign-in
-_hotspot_started = {"value": False}
+# there while the hotspot the popup turned on is still to be turned off; on disk,
+# as the hotspot survives restarts and reboots
+HOTSPOT_STARTED_FILE = "/var/lib/pt-miniscreen/hotspot-started"
 
 
 def get_hotspot():
@@ -24,8 +26,25 @@ def get_hotspot():
     return None
 
 
+def hotspot_started() -> bool:
+    return os.path.exists(HOTSPOT_STARTED_FILE)
+
+
+def forget_hotspot_started():
+    try:
+        os.remove(HOTSPOT_STARTED_FILE)
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        logger.error(f"Couldn't forget the hotspot was started: {e}")
+
+
 def start_hotspot():
-    _hotspot_started["value"] = True
+    try:
+        os.makedirs(os.path.dirname(HOTSPOT_STARTED_FILE), exist_ok=True)
+        open(HOTSPOT_STARTED_FILE, "w").close()
+    except Exception as e:
+        logger.error(f"Couldn't note the hotspot was started: {e}")
     try:
         run_command("/usr/bin/wifi-ap-sta start", timeout=30)
     except Exception as e:
@@ -33,9 +52,9 @@ def start_hotspot():
 
 
 def stop_hotspot_if_started():
-    if not _hotspot_started["value"]:
+    if not hotspot_started():
         return
-    _hotspot_started["value"] = False
+    forget_hotspot_started()
     try:
         run_command("/usr/bin/wifi-ap-sta stop", timeout=30)
         run_command("/usr/bin/wifi-ap-sta disable", timeout=30)

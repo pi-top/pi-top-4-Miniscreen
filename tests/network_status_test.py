@@ -88,3 +88,103 @@ def test_hotspot_is_stopped_only_if_the_popup_started_it(mocker):
         "/usr/bin/wifi-ap-sta stop",
         "/usr/bin/wifi-ap-sta disable",
     ]
+
+
+def test_a_portal_that_https_gets_through_is_not_one(run_command, mocker):
+    from pt_miniscreen import network_status
+
+    reaches = mocker.patch.object(network_status, "reaches_pi_top", return_value=True)
+    run_command.return_value = "portal\n"
+
+    assert network_status.needs_sign_in() is False
+    assert network_status.is_behind_portal() is False
+    assert network_status.is_online() is True
+    reaches.assert_called_once_with()
+
+
+def test_a_portal_that_https_cannot_get_through_is_one(run_command, mocker):
+    from pt_miniscreen import network_status
+
+    mocker.patch.object(network_status, "reaches_pi_top", return_value=False)
+    run_command.return_value = "portal\n"
+
+    assert network_status.needs_sign_in() is True
+    assert network_status.is_behind_portal() is True
+    assert network_status.is_online() is False
+
+
+def test_online_only_with_full_connectivity(run_command, mocker):
+    from pt_miniscreen import network_status
+
+    reaches = mocker.patch.object(network_status, "reaches_pi_top")
+    for value, online in (("full", True), ("limited", False), ("none", False)):
+        run_command.return_value = value
+        assert network_status.needs_sign_in() is False
+        assert network_status.is_online() is online
+    reaches.assert_not_called()
+
+
+def test_the_https_check_is_kept_for_5_minutes_while_portal(run_command, mocker):
+    from pt_miniscreen import network_status
+
+    now = {"value": 1000.0}
+    mocker.patch.object(network_status, "monotonic", side_effect=lambda: now["value"])
+    reaches = mocker.patch.object(network_status, "reaches_pi_top", return_value=True)
+    run_command.return_value = "portal"
+
+    network_status.needs_sign_in()
+    now["value"] += 299
+    network_status.needs_sign_in()
+    assert reaches.call_count == 1
+
+    reaches.return_value = False
+    now["value"] += 1
+    assert network_status.needs_sign_in() is True
+    assert reaches.call_count == 2
+
+
+def test_the_https_check_is_redone_when_networkmanager_changes(run_command, mocker):
+    from pt_miniscreen import network_status
+
+    reaches = mocker.patch.object(network_status, "reaches_pi_top", return_value=True)
+    run_command.return_value = "portal"
+    network_status.needs_sign_in()
+
+    run_command.return_value = "none"
+    network_status.needs_sign_in()
+    run_command.return_value = "portal"
+    reaches.return_value = False
+    assert network_status.needs_sign_in() is True
+    assert reaches.call_count == 2
+
+
+def test_https_check_verifies_the_certificate_and_takes_any_answer(https_check):
+    import ssl
+
+    from pt_miniscreen.network_status import reaches_pi_top
+
+    https_check.return_value.request.side_effect = None
+    https_check.return_value.getresponse.return_value.status = 302
+
+    assert reaches_pi_top() is True
+    host = https_check.call_args.args[0]
+    context = https_check.call_args.kwargs["context"]
+    assert host == "further.pi-top.com"
+    assert https_check.call_args.kwargs["timeout"] == 5
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname is True
+    https_check.return_value.request.assert_called_once_with("HEAD", "/")
+    https_check.return_value.close.assert_called_once_with()
+
+
+def test_https_check_fails_on_a_bad_certificate(https_check):
+    import ssl
+
+    from pt_miniscreen.network_status import reaches_pi_top
+
+    https_check.return_value.request.side_effect = ssl.SSLCertVerificationError(
+        "hostname mismatch"
+    )
+
+    assert reaches_pi_top() is False
+    https_check.return_value.close.assert_called_once_with()

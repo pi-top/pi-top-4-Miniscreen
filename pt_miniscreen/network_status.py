@@ -1,4 +1,8 @@
 import logging
+import ssl
+from http.client import HTTPSConnection
+from time import monotonic
+from typing import Any, Dict
 
 from pitop.common.command_runner import run_command
 
@@ -7,7 +11,13 @@ logger = logging.getLogger(__name__)
 READ_STATE = "nmcli -t -f CONNECTIVITY general"
 CHECK_NOW = "nmcli networking connectivity check"
 
-_last = {"portal": False}
+# Further's web app, so a school that uses Further lets it through
+CONFIRM_HOST = "further.pi-top.com"
+CONFIRM_TIMEOUT = 5
+CONFIRM_EVERY = 300
+
+_last = {"portal": False, "online": False}
+_confirmed: Dict[str, Any] = {"at": None, "online": False}
 
 
 def get_connectivity(check_now: bool = False) -> str:
@@ -26,11 +36,49 @@ def get_connectivity(check_now: bool = False) -> str:
     return value or "unknown"
 
 
+def reaches_pi_top() -> bool:
+    """True if CONFIRM_HOST answers over verified HTTPS, which a portal can't fake."""
+    connection = HTTPSConnection(
+        CONFIRM_HOST, timeout=CONFIRM_TIMEOUT, context=ssl.create_default_context()
+    )
+    try:
+        # any answer will do; redirects aren't followed
+        connection.request("HEAD", "/")
+        connection.getresponse()
+        return True
+    except Exception as e:
+        logger.debug(f"Couldn't reach {CONFIRM_HOST}: {e}")
+        return False
+    finally:
+        connection.close()
+
+
+def _confirmed_online() -> bool:
+    at = _confirmed["at"]
+    if at is None or monotonic() - at >= CONFIRM_EVERY:
+        _confirmed["online"] = reaches_pi_top()
+        _confirmed["at"] = monotonic()
+    return bool(_confirmed["online"])
+
+
 def needs_sign_in(check_now: bool = False) -> bool:
-    _last["portal"] = get_connectivity(check_now) == "portal"
+    connectivity = get_connectivity(check_now)
+    if connectivity == "portal":
+        # web filters answer NetworkManager's plain HTTP check like a portal
+        online = _confirmed_online()
+    else:
+        _confirmed["at"] = None
+        online = connectivity == "full"
+    _last["portal"] = connectivity == "portal" and not online
+    _last["online"] = online
     return _last["portal"]
 
 
 def is_behind_portal() -> bool:
     """The app's last result, for pages that redraw often."""
     return _last["portal"]
+
+
+def is_online() -> bool:
+    """The app's last result: full connectivity, or a portal that isn't one."""
+    return _last["online"]
