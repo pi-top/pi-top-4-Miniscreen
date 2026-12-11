@@ -133,10 +133,11 @@ def test_a_stop_waits_for_a_start_still_running(mocker):
             finish_start.wait(5)
 
     mocker.patch.object(wifi_sign_in, "run_command", side_effect=run_command)
-    start = Thread(target=wifi_sign_in.start_hotspot)
+    # daemon threads with joins that time out: a deadlock fails, not hangs
+    start = Thread(target=wifi_sign_in.start_hotspot, daemon=True)
     start.start()
     assert starting.wait(5)
-    stop = Thread(target=wifi_sign_in.stop_hotspot_if_started)
+    stop = Thread(target=wifi_sign_in.stop_hotspot_if_started, daemon=True)
     stop.start()
     stop.join(0.5)
     assert calls == ["/usr/bin/wifi-ap-sta start"]
@@ -144,6 +145,7 @@ def test_a_stop_waits_for_a_start_still_running(mocker):
     finish_start.set()
     start.join(5)
     stop.join(5)
+    assert not start.is_alive() and not stop.is_alive()
     assert calls == [
         "/usr/bin/wifi-ap-sta start",
         "/usr/bin/wifi-ap-sta stop",
@@ -256,10 +258,16 @@ def test_an_old_failed_stop_does_not_hold_back_a_new_hotspot(hotspot, mocker):
 
 
 def test_the_check_skips_while_a_start_or_stop_runs(hotspot):
+    from threading import Thread
+
     from pt_miniscreen.pages.root import wifi_sign_in
 
     with wifi_sign_in._hotspot_lock:
-        wifi_sign_in.forget_hotspot_if_gone()
+        # in a thread, so waiting on the lock fails the test instead of hanging it
+        check = Thread(target=wifi_sign_in.forget_hotspot_if_gone, daemon=True)
+        check.start()
+        check.join(2)
+        assert not check.is_alive()
         assert wifi_sign_in.hotspot_started()
     assert not wifi_sign_in._hotspot_lock.locked()
 
@@ -292,6 +300,22 @@ def test_a_stop_that_keeps_failing_is_tried_until_it_works(hotspot, mocker):
     clock["now"] += wifi_sign_in.RETRY_STOP_AFTER
     wifi_sign_in.stop_hotspot_if_started()
     assert not wifi_sign_in.hotspot_started()
+
+
+def test_the_real_wifi_ap_sta_paths(mocker):
+    from pt_miniscreen.pages.root import wifi_sign_in
+
+    # tests use temporary paths; these are wifi-ap-sta 0.12-0.13's own
+    mocker.stopall()
+    assert wifi_sign_in.HOTSPOT_RESTORED_FILE == (
+        "/lib/systemd/system/NetworkManager.service.d/10-wifi-ap-sta.conf"
+    )
+    assert wifi_sign_in.HOTSPOT_INTERFACE_RULE_FILE == (
+        "/etc/udev/rules.d/70-persistent-net.rules"
+    )
+    assert wifi_sign_in.HOTSPOT_STARTED_FILE == (
+        "/var/lib/pt-miniscreen/hotspot-started"
+    )
 
 
 def test_a_portal_that_https_gets_through_is_not_one(run_command, mocker):
