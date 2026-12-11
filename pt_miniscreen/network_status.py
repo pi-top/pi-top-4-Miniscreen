@@ -60,13 +60,9 @@ def reaches_pi_top() -> bool:
         connection.close()
 
 
-def _confirmed_online(check_now: bool) -> bool:
+def _confirmed_online() -> bool:
     until = _confirmed["until"]
-    if (
-        until is None
-        or monotonic() >= until
-        or (check_now and not _confirmed["online"])
-    ):
+    if until is None or monotonic() >= until:
         online = reaches_pi_top()
         _confirmed["online"] = online
         _confirmed["until"] = monotonic() + (
@@ -79,7 +75,7 @@ def needs_sign_in(check_now: bool = False) -> bool:
     connectivity = get_connectivity(check_now)
     if connectivity == "portal":
         # web filters answer NetworkManager's plain HTTP check like a portal
-        online = _confirmed_online(check_now)
+        online = _confirmed_online()
     else:
         _confirmed["until"] = None
         online = connectivity == "full"

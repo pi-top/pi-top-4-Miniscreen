@@ -302,3 +302,45 @@ def test_a_hotspot_turned_on_again_elsewhere_is_left_on(mocker, portal):
         assert stop_calls(run) == []
     finally:
         app.stop()
+
+
+def start_app_dimming_after(mocker, seconds):
+    setup_app(mocker, screensaver_timeout=seconds)
+
+    from pt_miniscreen.app import App
+
+    mocker.patch.object(App, "WIFI_SIGN_IN_POLL", 0.5)
+    mocker.patch.object(App, "UPDATE_POLL", 0.5)
+    app = App()
+    app.start()
+    return app
+
+
+def watch_for_dimming(app, seconds):
+    dimmed = False
+    for _ in range(int(seconds * 10)):
+        sleep(0.1)
+        dimmed = dimmed or app.dimmed
+    return dimmed
+
+
+def test_a_slow_failing_https_check_leaves_the_steps_lit(mocker, portal):
+    state, _ = portal
+    checks = []
+
+    def slow_fail():
+        checks.append(1)
+        # stands for 10-20 s of connect timeouts behind a portal dropping 443
+        sleep(1.6)
+        return False
+
+    mocker.patch("pt_miniscreen.network_status.reaches_pi_top", side_effect=slow_fail)
+    app = start_app_dimming_after(mocker, 1.5)
+    try:
+        state["portal"] = True
+        sleep(3)
+        assert app.root.showing_wifi_sign_in
+        assert not watch_for_dimming(app, 4)
+        assert len(checks) == 1
+    finally:
+        app.stop()

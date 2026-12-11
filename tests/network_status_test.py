@@ -296,7 +296,7 @@ def test_a_failed_https_check_is_retried_after_30_seconds(run_command, mocker):
     assert reaches.call_count == 2
 
 
-def test_check_now_rechecks_a_failure_but_not_a_success(run_command, mocker):
+def test_check_now_keeps_the_https_check_cached(run_command, mocker):
     from pt_miniscreen import network_status
 
     now = {"value": 1000.0}
@@ -305,12 +305,15 @@ def test_check_now_rechecks_a_failure_but_not_a_success(run_command, mocker):
     run_command.return_value = "portal"
 
     assert network_status.needs_sign_in() is True
-    # the sign-in steps are on screen
+    # the sign-in steps are on screen: NetworkManager is asked every poll, HTTPS
+    # only when the failure is 30 s old
     reaches.return_value = True
-    assert network_status.needs_sign_in(check_now=True) is False
-    assert reaches.call_count == 2
+    now["value"] += 29
+    assert network_status.needs_sign_in(check_now=True) is True
+    assert reaches.call_count == 1
 
-    network_status.needs_sign_in(check_now=True)
+    now["value"] += 1
+    assert network_status.needs_sign_in(check_now=True) is False
     assert reaches.call_count == 2
 
 
