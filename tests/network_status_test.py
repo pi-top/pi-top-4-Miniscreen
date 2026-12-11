@@ -220,6 +220,17 @@ def test_a_hotspot_not_known_to_be_off_is_kept(hotspot, status):
     assert wifi_sign_in.hotspot_started()
 
 
+def test_a_start_that_failed_part_way_is_kept(hotspot):
+    from pt_miniscreen.pages.root import wifi_sign_in
+
+    state, _ = hotspot
+    # `configure` wrote the interface rule, then failed before the drop-in
+    open(wifi_sign_in.HOTSPOT_INTERFACE_RULE_FILE, "w").close()
+    for _ in range(20):
+        wifi_sign_in.forget_hotspot_if_gone()
+    assert wifi_sign_in.hotspot_started()
+
+
 def test_the_check_skips_while_a_start_or_stop_runs(hotspot):
     from pt_miniscreen.pages.root import wifi_sign_in
 

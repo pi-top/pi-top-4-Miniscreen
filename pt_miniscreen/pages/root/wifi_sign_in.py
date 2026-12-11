@@ -28,6 +28,10 @@ _stop_failed_at = {"value": None}
 HOTSPOT_RESTORED_FILE = (
     "/lib/systemd/system/NetworkManager.service.d/10-wifi-ap-sta.conf"
 )
+# its udev rule adds the hotspot's interface at every boot; written early in
+# `start`, so it outlives a start that fails part way, and only `stop` and
+# `disable` remove it
+HOTSPOT_INTERFACE_RULE_FILE = "/etc/udev/rules.d/70-persistent-net.rules"
 
 
 def get_hotspot():
@@ -88,7 +92,11 @@ def forget_hotspot_if_gone():
     if not _hotspot_lock.acquire(blocking=False):
         return
     try:
-        if not hotspot_started() or os.path.exists(HOTSPOT_RESTORED_FILE):
+        if (
+            not hotspot_started()
+            or os.path.exists(HOTSPOT_RESTORED_FILE)
+            or os.path.exists(HOTSPOT_INTERFACE_RULE_FILE)
+        ):
             return
         # still up after a `disable` alone, so still the popup's to stop; an empty
         # status is a failed check, not a hotspot that's off

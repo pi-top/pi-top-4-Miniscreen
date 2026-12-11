@@ -329,6 +329,40 @@ def test_a_hotspot_restored_after_a_slow_boot_is_turned_off(mocker, portal):
         app.stop()
 
 
+def test_a_hotspot_start_that_failed_is_stopped_once_online(mocker, portal):
+    from pt_miniscreen.pages.root import wifi_sign_in
+
+    state, run = portal
+
+    def run_command(command, timeout):
+        if command.endswith(" start"):
+            # `nmcli con up` failed after the interface rule and AP profile
+            open(wifi_sign_in.HOTSPOT_INTERFACE_RULE_FILE, "w").close()
+            raise Exception("exit 4")
+
+    run.side_effect = run_command
+    state["portal"] = True
+    app = start_sign_in_app(mocker)
+    try:
+        sleep(2)
+        assert app.root.showing_wifi_sign_in
+        app.miniscreen.select_button.release()
+        sleep(0.3)
+        state["hotspot"] = {"state": "inactive"}
+        sleep(1.5)
+        assert wifi_sign_in.hotspot_started()
+
+        state["portal"] = False
+        sleep(2)
+        assert [c.args[0] for c in stop_calls(run)] == [
+            "/usr/bin/wifi-ap-sta stop",
+            "/usr/bin/wifi-ap-sta disable",
+        ]
+        assert not wifi_sign_in.hotspot_started()
+    finally:
+        app.stop()
+
+
 def start_app_dimming_after(mocker, seconds):
     setup_app(mocker, screensaver_timeout=seconds)
 

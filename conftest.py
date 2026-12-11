@@ -182,6 +182,10 @@ def https_check(patch_packages, mocker, tmp_path):
         "pt_miniscreen.pages.root.wifi_sign_in.HOTSPOT_RESTORED_FILE",
         str(tmp_path / "10-wifi-ap-sta.conf"),
     )
+    mocker.patch(
+        "pt_miniscreen.pages.root.wifi_sign_in.HOTSPOT_INTERFACE_RULE_FILE",
+        str(tmp_path / "70-persistent-net.rules"),
+    )
     yield connection
 
     network_status._last.update({"portal": False, "online": False})
