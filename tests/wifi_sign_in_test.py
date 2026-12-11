@@ -278,3 +278,27 @@ def test_the_settings_toggle_takes_over_a_hotspot_the_popup_started(
     state["portal"] = False
     sleep(2)
     assert stop_calls(run) == []
+
+
+def test_a_hotspot_turned_on_again_elsewhere_is_left_on(mocker, portal):
+    from pt_miniscreen.pages.root import wifi_sign_in
+
+    state, run = portal
+    mocker.patch.object(wifi_sign_in, "HOTSPOT_GONE_AFTER", 1)
+    # the popup's hotspot, since turned off by the desktop warning's DISABLE
+    open(wifi_sign_in.HOTSPOT_STARTED_FILE, "w").close()
+    os.utime(wifi_sign_in.HOTSPOT_STARTED_FILE, (0, 0))
+    state["portal"] = True
+
+    app = start_sign_in_app(mocker)
+    try:
+        sleep(3)
+        assert not os.path.exists(wifi_sign_in.HOTSPOT_STARTED_FILE)
+
+        # turned on again by the user, then the device gets online
+        state["hotspot"] = HOTSPOT
+        state["portal"] = False
+        sleep(2)
+        assert stop_calls(run) == []
+    finally:
+        app.stop()

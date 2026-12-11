@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 
@@ -149,6 +151,78 @@ def test_a_stop_waits_for_a_start_still_running(mocker):
     assert not wifi_sign_in.hotspot_started()
 
 
+@pytest.fixture
+def hotspot_clock(mocker):
+    from pt_miniscreen.pages.root import wifi_sign_in
+
+    clock = {"now": 10000.0, "state": "Inactive"}
+    mocker.patch.object(wifi_sign_in, "monotonic", side_effect=lambda: clock["now"])
+    mocker.patch.object(wifi_sign_in, "time", side_effect=lambda: clock["now"])
+    mocker.patch.object(
+        wifi_sign_in,
+        "get_ap_mode_status",
+        side_effect=lambda: {"state": clock["state"]},
+    )
+    mocker.patch.object(wifi_sign_in, "run_command")
+
+    def record(age):
+        wifi_sign_in.start_hotspot()
+        os.utime(wifi_sign_in.HOTSPOT_STARTED_FILE, (0, clock["now"] - age))
+
+    return clock, record
+
+
+def test_a_hotspot_turned_off_elsewhere_is_forgotten(hotspot_clock):
+    from pt_miniscreen.pages.root import wifi_sign_in
+
+    clock, record = hotspot_clock
+    # e.g. the desktop warning's DISABLE, after a reboot
+    record(age=3600)
+
+    wifi_sign_in.forget_hotspot_if_gone()
+    clock["now"] += 59
+    wifi_sign_in.forget_hotspot_if_gone()
+    assert wifi_sign_in.hotspot_started()
+
+    clock["now"] += 1
+    wifi_sign_in.forget_hotspot_if_gone()
+    assert not wifi_sign_in.hotspot_started()
+
+
+def test_a_hotspot_still_starting_is_kept(hotspot_clock):
+    from pt_miniscreen.pages.root import wifi_sign_in
+
+    clock, record = hotspot_clock
+    # seen off for a minute already, then O starts it again
+    record(age=3600)
+    wifi_sign_in.forget_hotspot_if_gone()
+    clock["now"] += 50
+    record(age=0)
+    clock["now"] += 30
+    wifi_sign_in.forget_hotspot_if_gone()
+    assert wifi_sign_in.hotspot_started()
+
+    clock["state"] = "Active"
+    clock["now"] += 300
+    wifi_sign_in.forget_hotspot_if_gone()
+    assert wifi_sign_in.hotspot_started()
+
+
+def test_a_hotspot_coming_back_after_a_reboot_is_kept(hotspot_clock):
+    from pt_miniscreen.pages.root import wifi_sign_in
+
+    clock, record = hotspot_clock
+    record(age=3600)
+    # NetworkManager brings it back a little after the miniscreen starts
+    wifi_sign_in.forget_hotspot_if_gone()
+    clock["now"] += 30
+    clock["state"] = "Active"
+    wifi_sign_in.forget_hotspot_if_gone()
+    clock["now"] += 300
+    wifi_sign_in.forget_hotspot_if_gone()
+    assert wifi_sign_in.hotspot_started()
+
+
 def test_a_portal_that_https_gets_through_is_not_one(run_command, mocker):
     from pt_miniscreen import network_status
 
@@ -275,9 +349,7 @@ def test_https_check_verifies_the_certificate_and_takes_any_answer(https_check):
     https_check.return_value.request.assert_called_once_with(
         "HEAD", "/", headers={"User-Agent": USER_AGENT}
     )
-    assert re.fullmatch(
-        r"pt-miniscreen(/[^ ]+)? \(connectivity check\)", USER_AGENT
-    )
+    assert re.fullmatch(r"pt-miniscreen(/[^ ]+)? \(connectivity check\)", USER_AGENT)
     https_check.return_value.close.assert_called_once_with()
 
 

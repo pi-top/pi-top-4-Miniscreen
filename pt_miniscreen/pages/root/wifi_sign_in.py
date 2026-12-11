@@ -1,6 +1,7 @@
 import logging
 import os
 from threading import Lock, Thread
+from time import monotonic, time
 
 from pitop.common.command_runner import run_command
 from pitop.common.sys_info import get_ap_mode_status
@@ -19,6 +20,10 @@ FONT_SIZE = 10
 HOTSPOT_STARTED_FILE = "/var/lib/pt-miniscreen/hotspot-started"
 # a stop waits for a start still running
 _hotspot_lock = Lock()
+# a hotspot turned off elsewhere is no longer the popup's; long enough for a
+# start to come up, and for one restored at boot
+HOTSPOT_GONE_AFTER = 60
+_hotspot_gone_since = {"value": None}
 
 
 def get_hotspot():
@@ -66,6 +71,32 @@ def stop_hotspot_if_started():
             logger.error(f"Couldn't stop the hotspot: {e}")
             return
         forget_hotspot_started()
+
+
+def forget_hotspot_if_gone():
+    with _hotspot_lock:
+        if not hotspot_started():
+            _hotspot_gone_since["value"] = None
+            return
+        try:
+            # as the settings page's hotspot toggle reads it
+            running = get_ap_mode_status().get("state", "").lower() == "active"
+            recorded_at = os.path.getmtime(HOTSPOT_STARTED_FILE)
+        except Exception as e:
+            logger.debug(f"Couldn't check the hotspot: {e}")
+            return
+        if running:
+            _hotspot_gone_since["value"] = None
+            return
+        if _hotspot_gone_since["value"] is None:
+            _hotspot_gone_since["value"] = monotonic()
+        if (
+            monotonic() - _hotspot_gone_since["value"] >= HOTSPOT_GONE_AFTER
+            and time() - recorded_at >= HOTSPOT_GONE_AFTER
+        ):
+            logger.info("Hotspot turned off elsewhere; no longer the sign-in's")
+            forget_hotspot_started()
+            _hotspot_gone_since["value"] = None
 
 
 def get_popup_text(hotspot, signed_in, starting=False):

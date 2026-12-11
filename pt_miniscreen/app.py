@@ -11,7 +11,7 @@ from pitop.system.pitop import Pitop
 
 from .core import App as BaseApp
 from .network_status import is_online, needs_sign_in
-from .pages.root.wifi_sign_in import stop_hotspot_if_started
+from .pages.root.wifi_sign_in import forget_hotspot_if_gone, stop_hotspot_if_started
 from .root import RootComponent
 from . import update_status
 from .update_status import COMPLETE, DOWNLOADING, INSTALLING, STEPS
@@ -170,6 +170,7 @@ class App(BaseApp):
         # behind a portal NetworkManager rechecks every 5 minutes; while the steps
         # are on screen, check now so they clear soon after signing in
         portal = needs_sign_in(check_now=self.root.showing_wifi_sign_in)
+        forget_hotspot_if_gone()
         was_behind_portal = self.behind_portal
         self.behind_portal = portal
 
