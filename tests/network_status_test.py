@@ -152,75 +152,97 @@ def test_a_stop_waits_for_a_start_still_running(mocker):
 
 
 @pytest.fixture
-def hotspot_clock(mocker):
+def hotspot(mocker):
+    """The popup's hotspot record, the NetworkManager drop-in and AP status."""
     from pt_miniscreen.pages.root import wifi_sign_in
 
-    clock = {"now": 10000.0, "state": "Inactive"}
-    mocker.patch.object(wifi_sign_in, "monotonic", side_effect=lambda: clock["now"])
-    mocker.patch.object(wifi_sign_in, "time", side_effect=lambda: clock["now"])
+    state = {"status": {"state": "inactive"}}
     mocker.patch.object(
-        wifi_sign_in,
-        "get_ap_mode_status",
-        side_effect=lambda: {"state": clock["state"]},
+        wifi_sign_in, "get_ap_mode_status", side_effect=lambda: state["status"]
     )
-    mocker.patch.object(wifi_sign_in, "run_command")
+    run = mocker.patch.object(wifi_sign_in, "run_command")
+    wifi_sign_in.start_hotspot()
 
-    def record(age):
-        wifi_sign_in.start_hotspot()
-        os.utime(wifi_sign_in.HOTSPOT_STARTED_FILE, (0, clock["now"] - age))
+    def restored_at_boot(restored):
+        if restored:
+            open(wifi_sign_in.HOTSPOT_RESTORED_FILE, "w").close()
+        elif os.path.exists(wifi_sign_in.HOTSPOT_RESTORED_FILE):
+            os.remove(wifi_sign_in.HOTSPOT_RESTORED_FILE)
 
-    return clock, record
+    state["restored_at_boot"] = restored_at_boot
+    return state, run
 
 
-def test_a_hotspot_turned_off_elsewhere_is_forgotten(hotspot_clock):
+def test_a_hotspot_turned_off_elsewhere_is_forgotten(hotspot):
     from pt_miniscreen.pages.root import wifi_sign_in
 
-    clock, record = hotspot_clock
-    # e.g. the desktop warning's DISABLE, after a reboot
-    record(age=3600)
-
-    wifi_sign_in.forget_hotspot_if_gone()
-    clock["now"] += 59
-    wifi_sign_in.forget_hotspot_if_gone()
-    assert wifi_sign_in.hotspot_started()
-
-    clock["now"] += 1
+    # e.g. the desktop warning's DISABLE: `wifi-ap-sta disable && stop`
     wifi_sign_in.forget_hotspot_if_gone()
     assert not wifi_sign_in.hotspot_started()
 
 
-def test_a_hotspot_still_starting_is_kept(hotspot_clock):
+@pytest.mark.parametrize(
+    "status",
+    [
+        # NetworkManager not up yet at boot, or a stop that failed part way
+        {"state": "inactive"},
+        # `wifi-ap-sta status` failed or timed out
+        {},
+    ],
+)
+def test_a_hotspot_set_to_come_back_is_kept(hotspot, status):
     from pt_miniscreen.pages.root import wifi_sign_in
 
-    clock, record = hotspot_clock
-    # seen off for a minute already, then O starts it again
-    record(age=3600)
-    wifi_sign_in.forget_hotspot_if_gone()
-    clock["now"] += 50
-    record(age=0)
-    clock["now"] += 30
-    wifi_sign_in.forget_hotspot_if_gone()
-    assert wifi_sign_in.hotspot_started()
-
-    clock["state"] = "Active"
-    clock["now"] += 300
-    wifi_sign_in.forget_hotspot_if_gone()
+    state, _ = hotspot
+    state["restored_at_boot"](True)
+    state["status"] = status
+    for _ in range(20):
+        wifi_sign_in.forget_hotspot_if_gone()
     assert wifi_sign_in.hotspot_started()
 
 
-def test_a_hotspot_coming_back_after_a_reboot_is_kept(hotspot_clock):
+@pytest.mark.parametrize(
+    "status",
+    [
+        # still up after the web portal's `wifi-ap-sta disable` alone
+        {"state": "active", "ssid": "pi-top-7FF2"},
+        # `wifi-ap-sta status` failed or timed out
+        {},
+    ],
+)
+def test_a_hotspot_not_known_to_be_off_is_kept(hotspot, status):
     from pt_miniscreen.pages.root import wifi_sign_in
 
-    clock, record = hotspot_clock
-    record(age=3600)
-    # NetworkManager brings it back a little after the miniscreen starts
-    wifi_sign_in.forget_hotspot_if_gone()
-    clock["now"] += 30
-    clock["state"] = "Active"
-    wifi_sign_in.forget_hotspot_if_gone()
-    clock["now"] += 300
+    state, _ = hotspot
+    state["status"] = status
     wifi_sign_in.forget_hotspot_if_gone()
     assert wifi_sign_in.hotspot_started()
+
+
+def test_a_stop_that_keeps_failing_is_tried_until_it_works(hotspot):
+    from pt_miniscreen.pages.root import wifi_sign_in
+
+    state, run = hotspot
+    state["restored_at_boot"](True)
+
+    def run_command(command, timeout):
+        # fails after deleting the AP connection, before removing the drop-in
+        if command.endswith(" stop") and run.fail:
+            raise Exception("exit 1")
+
+    run.side_effect = run_command
+    run.fail = True
+    run.reset_mock()
+    # every 5 s check while online, for well over a minute
+    for _ in range(20):
+        wifi_sign_in.stop_hotspot_if_started()
+        wifi_sign_in.forget_hotspot_if_gone()
+    assert wifi_sign_in.hotspot_started()
+    assert run.call_count == 20
+
+    run.fail = False
+    wifi_sign_in.stop_hotspot_if_started()
+    assert not wifi_sign_in.hotspot_started()
 
 
 def test_a_portal_that_https_gets_through_is_not_one(run_command, mocker):

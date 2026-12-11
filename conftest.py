@@ -178,13 +178,14 @@ def https_check(patch_packages, mocker, tmp_path):
         "pt_miniscreen.pages.root.wifi_sign_in.HOTSPOT_STARTED_FILE",
         str(tmp_path / "hotspot-started"),
     )
+    mocker.patch(
+        "pt_miniscreen.pages.root.wifi_sign_in.HOTSPOT_RESTORED_FILE",
+        str(tmp_path / "10-wifi-ap-sta.conf"),
+    )
     yield connection
 
     network_status._last.update({"portal": False, "online": False})
     network_status._confirmed.update({"until": None, "online": False})
-    from pt_miniscreen.pages.root import wifi_sign_in
-
-    wifi_sign_in._hotspot_gone_since["value"] = None
 
 
 @pytest.fixture

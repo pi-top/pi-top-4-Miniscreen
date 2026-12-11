@@ -284,15 +284,14 @@ def test_a_hotspot_turned_on_again_elsewhere_is_left_on(mocker, portal):
     from pt_miniscreen.pages.root import wifi_sign_in
 
     state, run = portal
-    mocker.patch.object(wifi_sign_in, "HOTSPOT_GONE_AFTER", 1)
     # the popup's hotspot, since turned off by the desktop warning's DISABLE
     open(wifi_sign_in.HOTSPOT_STARTED_FILE, "w").close()
-    os.utime(wifi_sign_in.HOTSPOT_STARTED_FILE, (0, 0))
+    state["hotspot"] = {"state": "inactive"}
     state["portal"] = True
 
     app = start_sign_in_app(mocker)
     try:
-        sleep(3)
+        sleep(2)
         assert not os.path.exists(wifi_sign_in.HOTSPOT_STARTED_FILE)
 
         # turned on again by the user, then the device gets online
@@ -300,6 +299,32 @@ def test_a_hotspot_turned_on_again_elsewhere_is_left_on(mocker, portal):
         state["portal"] = False
         sleep(2)
         assert stop_calls(run) == []
+    finally:
+        app.stop()
+
+
+def test_a_hotspot_restored_after_a_slow_boot_is_turned_off(mocker, portal):
+    from pt_miniscreen.pages.root import wifi_sign_in
+
+    state, run = portal
+    open(wifi_sign_in.HOTSPOT_STARTED_FILE, "w").close()
+    open(wifi_sign_in.HOTSPOT_RESTORED_FILE, "w").close()
+    # NetworkManager still bringing it back: `wifi-ap-sta status` says inactive
+    state["hotspot"] = {"state": "inactive"}
+    state["portal"] = True
+
+    app = start_sign_in_app(mocker)
+    try:
+        sleep(3)
+        assert os.path.exists(wifi_sign_in.HOTSPOT_STARTED_FILE)
+
+        state["hotspot"] = HOTSPOT
+        state["portal"] = False
+        sleep(2)
+        assert [c.args[0] for c in stop_calls(run)] == [
+            "/usr/bin/wifi-ap-sta stop",
+            "/usr/bin/wifi-ap-sta disable",
+        ]
     finally:
         app.stop()
 
