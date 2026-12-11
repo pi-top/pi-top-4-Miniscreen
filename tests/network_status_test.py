@@ -219,6 +219,15 @@ def test_a_hotspot_not_known_to_be_off_is_kept(hotspot, status):
     assert wifi_sign_in.hotspot_started()
 
 
+def test_the_check_skips_while_a_start_or_stop_runs(hotspot):
+    from pt_miniscreen.pages.root import wifi_sign_in
+
+    with wifi_sign_in._hotspot_lock:
+        wifi_sign_in.forget_hotspot_if_gone()
+        assert wifi_sign_in.hotspot_started()
+    assert not wifi_sign_in._hotspot_lock.locked()
+
+
 def test_a_stop_that_keeps_failing_is_tried_until_it_works(hotspot):
     from pt_miniscreen.pages.root import wifi_sign_in
 

@@ -75,7 +75,10 @@ def stop_hotspot_if_started():
 
 def forget_hotspot_if_gone():
     """Forgets the popup's hotspot once it was turned off elsewhere."""
-    with _hotspot_lock:
+    # a start or stop is running: look next time rather than wait
+    if not _hotspot_lock.acquire(blocking=False):
+        return
+    try:
         if not hotspot_started() or os.path.exists(HOTSPOT_RESTORED_FILE):
             return
         # still up after a `disable` alone, so still the popup's to stop; an empty
@@ -83,6 +86,8 @@ def forget_hotspot_if_gone():
         if get_ap_mode_status().get("state", "").lower() == "inactive":
             logger.info("Hotspot turned off elsewhere; no longer the sign-in's")
             forget_hotspot_started()
+    finally:
+        _hotspot_lock.release()
 
 
 def get_popup_text(hotspot, signed_in, starting=False):

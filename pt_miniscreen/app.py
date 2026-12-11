@@ -170,11 +170,11 @@ class App(BaseApp):
         # behind a portal NetworkManager rechecks every 5 minutes; while the steps
         # are on screen, check now so they clear soon after signing in
         portal = needs_sign_in(check_now=self.root.showing_wifi_sign_in)
-        forget_hotspot_if_gone()
         was_behind_portal = self.behind_portal
         self.behind_portal = portal
 
         self._keep_sign_in_awake()
+        forget_hotspot_if_gone()
 
         # pop up once per portal, retrying while the miniscreen is busy
         if portal and not self._sign_in_shown and not self.user_has_control:

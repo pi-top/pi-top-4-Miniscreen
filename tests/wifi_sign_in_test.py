@@ -369,3 +369,24 @@ def test_a_slow_failing_https_check_leaves_the_steps_lit(mocker, portal):
         assert len(checks) == 1
     finally:
         app.stop()
+
+
+def test_a_slow_hotspot_start_leaves_the_steps_lit(mocker, portal):
+    state, run = portal
+
+    def run_command(command, timeout):
+        if command.endswith(" start"):
+            # stands for a start longer than the 20 s dimming timeout
+            sleep(4)
+            state["hotspot"] = HOTSPOT
+
+    run.side_effect = run_command
+    app = start_app_dimming_after(mocker, 1.5)
+    try:
+        state["portal"] = True
+        sleep(2)
+        assert app.root.showing_wifi_sign_in
+        app.miniscreen.select_button.release()
+        assert not watch_for_dimming(app, 3.5)
+    finally:
+        app.stop()
