@@ -1,5 +1,7 @@
 import logging
-from threading import Thread
+import os
+from threading import Lock, Thread
+from time import monotonic
 
 from pitop.common.command_runner import run_command
 from pitop.common.sys_info import get_ap_mode_status
@@ -13,8 +15,23 @@ logger = logging.getLogger(__name__)
 
 FONT_SIZE = 10
 
-# set when the popup turned the hotspot on, so it's turned off again after sign-in
-_hotspot_started = {"value": False}
+# there while the hotspot the popup turned on is still to be turned off; on disk,
+# as the hotspot survives restarts and reboots
+HOTSPOT_STARTED_FILE = "/var/lib/pt-miniscreen/hotspot-started"
+# a stop waits for a start still running
+_hotspot_lock = Lock()
+# a stop that failed is retried, but not on every check
+RETRY_STOP_AFTER = 60
+_stop_failed_at = {"value": None}
+# `wifi-ap-sta start` writes this so NetworkManager brings the hotspot back each
+# time it starts; only `stop` and `disable` remove it
+HOTSPOT_RESTORED_FILE = (
+    "/lib/systemd/system/NetworkManager.service.d/10-wifi-ap-sta.conf"
+)
+# its udev rule adds the hotspot's interface at every boot; written early in
+# `start`, so it outlives a start that fails part way, and only `stop` and
+# `disable` remove it
+HOTSPOT_INTERFACE_RULE_FILE = "/etc/udev/rules.d/70-persistent-net.rules"
 
 
 def get_hotspot():
@@ -24,23 +41,71 @@ def get_hotspot():
     return None
 
 
-def start_hotspot():
-    _hotspot_started["value"] = True
+def hotspot_started() -> bool:
+    return os.path.exists(HOTSPOT_STARTED_FILE)
+
+
+def forget_hotspot_started():
     try:
-        run_command("/usr/bin/wifi-ap-sta start", timeout=30)
+        os.remove(HOTSPOT_STARTED_FILE)
+    except FileNotFoundError:
+        pass
     except Exception as e:
-        logger.error(f"Couldn't start the hotspot: {e}")
+        logger.error(f"Couldn't forget the hotspot was started: {e}")
+
+
+def start_hotspot():
+    with _hotspot_lock:
+        # the back-off is the old record's; this is the only place one is written
+        _stop_failed_at["value"] = None
+        try:
+            os.makedirs(os.path.dirname(HOTSPOT_STARTED_FILE), exist_ok=True)
+            open(HOTSPOT_STARTED_FILE, "w").close()
+        except Exception as e:
+            logger.error(f"Couldn't note the hotspot was started: {e}")
+        try:
+            run_command("/usr/bin/wifi-ap-sta start", timeout=30)
+        except Exception as e:
+            logger.error(f"Couldn't start the hotspot: {e}")
 
 
 def stop_hotspot_if_started():
-    if not _hotspot_started["value"]:
+    with _hotspot_lock:
+        if not hotspot_started():
+            return
+        failed_at = _stop_failed_at["value"]
+        if failed_at is not None and monotonic() - failed_at < RETRY_STOP_AFTER:
+            return
+        try:
+            run_command("/usr/bin/wifi-ap-sta stop", timeout=30)
+            run_command("/usr/bin/wifi-ap-sta disable", timeout=30)
+        except Exception as e:
+            # kept, so a later check tries again
+            logger.error(f"Couldn't stop the hotspot: {e}")
+            _stop_failed_at["value"] = monotonic()
+            return
+        forget_hotspot_started()
+
+
+def forget_hotspot_if_gone():
+    """Forgets the popup's hotspot once it was turned off elsewhere."""
+    # a start or stop is running: look next time rather than wait
+    if not _hotspot_lock.acquire(blocking=False):
         return
-    _hotspot_started["value"] = False
     try:
-        run_command("/usr/bin/wifi-ap-sta stop", timeout=30)
-        run_command("/usr/bin/wifi-ap-sta disable", timeout=30)
-    except Exception as e:
-        logger.error(f"Couldn't stop the hotspot: {e}")
+        if (
+            not hotspot_started()
+            or os.path.exists(HOTSPOT_RESTORED_FILE)
+            or os.path.exists(HOTSPOT_INTERFACE_RULE_FILE)
+        ):
+            return
+        # still up after a `disable` alone, so still the popup's to stop; an empty
+        # status is a failed check, not a hotspot that's off
+        if get_ap_mode_status().get("state", "").lower() == "inactive":
+            logger.info("Hotspot turned off elsewhere; no longer the sign-in's")
+            forget_hotspot_started()
+    finally:
+        _hotspot_lock.release()
 
 
 def get_popup_text(hotspot, signed_in, starting=False):

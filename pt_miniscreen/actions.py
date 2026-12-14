@@ -7,6 +7,8 @@ from pitop.common.command_runner import run_command
 from pitop.common.configuration_file import add_section, has_section, remove_section
 from pitop.common.sys_info import get_ap_mode_status, get_systemd_enabled_state
 
+from pt_miniscreen.pages.root.wifi_sign_in import forget_hotspot_started
+
 logger = logging.getLogger(__name__)
 
 CUSTOM_PREPEND_DNS_RESOLVER_CONFIG_FILE = "/etc/resolv.conf.head"
@@ -67,6 +69,8 @@ def change_guacamole_enabled_state():
 
 
 def change_wifi_mode():
+    # the user's hotspot now, not the Wi-Fi sign-in's
+    forget_hotspot_started()
     if get_wifi_ap_state() == "Enabled":
         run_command("/usr/bin/wifi-ap-sta stop", timeout=30)
         run_command("/usr/bin/wifi-ap-sta disable", timeout=30)

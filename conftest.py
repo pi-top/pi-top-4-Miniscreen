@@ -167,12 +167,46 @@ def update_tracker(mocker, tmp_path):
     return tracker
 
 
+@pytest.fixture(autouse=True)
+def https_check(patch_packages, mocker, tmp_path):
+    """No test reaches the network: the check fails, as behind a real portal."""
+    from pt_miniscreen import network_status
+
+    connection = mocker.patch.object(network_status, "HTTPSConnection")
+    connection.return_value.request.side_effect = OSError("no network in tests")
+    mocker.patch(
+        "pt_miniscreen.pages.root.wifi_sign_in.HOTSPOT_STARTED_FILE",
+        str(tmp_path / "hotspot-started"),
+    )
+    mocker.patch(
+        "pt_miniscreen.pages.root.wifi_sign_in.HOTSPOT_RESTORED_FILE",
+        str(tmp_path / "10-wifi-ap-sta.conf"),
+    )
+    mocker.patch(
+        "pt_miniscreen.pages.root.wifi_sign_in.HOTSPOT_INTERFACE_RULE_FILE",
+        str(tmp_path / "70-persistent-net.rules"),
+    )
+    yield connection
+
+    network_status._last.update({"portal": False, "online": False})
+    network_status._confirmed.update({"until": None, "online": False})
+    network_status._check.update({"thread": None, "result": {}})
+    from pt_miniscreen.pages.root import wifi_sign_in
+
+    wifi_sign_in._stop_failed_at["value"] = None
+
+
 @pytest.fixture
 def portal(mocker):
-    state = {"portal": False, "hotspot": {}}
+    # https: whether the HTTPS check gets through while NetworkManager says portal
+    state = {"portal": False, "hotspot": {}, "https": False}
     mocker.patch(
         "pt_miniscreen.network_status.get_connectivity",
         side_effect=lambda check_now=False: "portal" if state["portal"] else "full",
+    )
+    mocker.patch(
+        "pt_miniscreen.network_status.reaches_pi_top",
+        side_effect=lambda: state["https"],
     )
     mocker.patch(
         "pt_miniscreen.pages.root.wifi_sign_in.get_ap_mode_status",
@@ -180,10 +214,6 @@ def portal(mocker):
     )
     run = mocker.patch("pt_miniscreen.pages.root.wifi_sign_in.run_command")
     yield state, run
-
-    from pt_miniscreen import network_status
-
-    network_status._last["portal"] = False
 
 
 def setup_app(mocker, screensaver_timeout=3600):
