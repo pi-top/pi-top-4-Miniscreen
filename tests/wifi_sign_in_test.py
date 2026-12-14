@@ -55,6 +55,57 @@ def test_wifi_sign_in_popup(miniscreen, portal, snapshot):
     snapshot.assert_match(miniscreen.device.display_image, "closed.png")
 
 
+def test_no_step_1_while_the_hotspot_stops_after_signing_in(sign_in_app, portal):
+    from pt_miniscreen.pages.root.wifi_sign_in import WifiSignInPopup
+
+    state, run = portal
+    seen = []
+
+    # as on a device: the hotspot is gone at once, the stop takes seconds
+    def run_command(command, timeout):
+        if command == "/usr/bin/wifi-ap-sta stop":
+            state["hotspot"] = {}
+            for _ in range(12):
+                popup = sign_in_app.root.active_component
+                if isinstance(popup, WifiSignInPopup):
+                    seen.append(popup.text.state["text"])
+                sleep(0.25)
+
+    state["portal"] = True
+    sleep(2)
+    sign_in_app.miniscreen.select_button.release()
+    state["hotspot"] = HOTSPOT
+    sleep(3)
+
+    run.side_effect = run_command
+    state["portal"] = False
+    sleep(5)
+
+    run.assert_any_call("/usr/bin/wifi-ap-sta stop", timeout=30)
+    assert "Wi-Fi signed in" in seen
+    assert not [text for text in seen if text.startswith("Wi-Fi sign-in:")]
+
+
+def test_home_screen_shows_the_ip_as_soon_as_the_steps_close(
+    miniscreen, portal, snapshot
+):
+    state, _ = portal
+
+    state["portal"] = True
+    sleep(2)
+    # the home screen shows the hint, then O opens the steps over it
+    miniscreen.cancel_button.release()
+    sleep(4)
+    snapshot.assert_match(miniscreen.device.display_image, "hint.png")
+    miniscreen.select_button.release()
+    sleep(1)
+
+    state["portal"] = False
+    # "Wi-Fi signed in" for 1 s, then closed for under a second
+    sleep(2)
+    snapshot.assert_match(miniscreen.device.display_image, "closed.png")
+
+
 def test_wifi_sign_in_popup_closes_and_reopens_with_o(miniscreen, portal, snapshot):
     state, _ = portal
 

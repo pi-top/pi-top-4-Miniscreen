@@ -183,10 +183,11 @@ class App(BaseApp):
                 self.wake()
         elif not portal and was_behind_portal:
             self._sign_in_shown = False
-            stop_hotspot_if_started()
+            # before the stop: it takes seconds, and the steps would show step 1 meanwhile
             if self.root.showing_wifi_sign_in:
                 self.root.wifi_signed_in()
                 Timer(self.WIFI_SIGNED_IN_SECONDS, self.root.close_wifi_sign_in).start()
+            stop_hotspot_if_started()
         elif is_online():
             # started before a restart or reboot
             stop_hotspot_if_started()

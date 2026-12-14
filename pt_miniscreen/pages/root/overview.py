@@ -1,6 +1,7 @@
 from functools import partial
 import logging
 from math import ceil
+from threading import Thread
 from time import monotonic
 
 from pitop.battery import Battery
@@ -183,6 +184,13 @@ class OverviewPageBase(Component, Enterable, HasGutterIcons):
 
     def update_behind_portal(self):
         self.state.update({"behind_portal": is_behind_portal()})
+
+    def _set_active(self, active):
+        # intervals sleep while a popup covers this page: catch up once it shows
+        # again, not after a full interval; in a thread, as an interval would
+        if active and not self.active_event.is_set():
+            Thread(target=self.update_behind_portal, daemon=True).start()
+        super()._set_active(active)
 
     def update_updating(self):
         # change the hidden line, then swap lines and header in one update
