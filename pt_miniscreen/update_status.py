@@ -77,6 +77,14 @@ STOP_MARKERS = (
     "System is on metered connection, stopping",
 )
 RESTART_PACKAGES = re.compile(r"^(linux-image-|raspi-firmware$|raspberrypi-kernel$)")
+# what started an update other than unattended-upgrades, by a program among
+# its process's ancestors; the web portal is the same over Wi-Fi or the cable
+UPDATE_SOURCES = {
+    "pt-usb-setup": "USB drive",
+    "pt-os-web-portal": "web portal",
+    "sshd": "Terminal",
+    "lxterminal": "Terminal",
+}
 
 
 def is_updating() -> bool:
@@ -89,6 +97,7 @@ class UpdateStatus:
     percent: Optional[int] = None
     restart_required: bool = False
     run_id: Optional[float] = None
+    source: Optional[str] = None
 
     @property
     def busy(self) -> bool:
@@ -102,7 +111,7 @@ class UpdateStatus:
             INSTALLING: "Installing",
         }.get(self.phase)
         if label is None:
-            return "Updating..."
+            return f"via {self.source}..." if self.source else "Updating..."
         if self.percent is None:
             return f"{label}..."
         return f"{label} {self.percent}%"
@@ -161,6 +170,41 @@ def _processes() -> List[Tuple[float, List[str]]]:
             continue
         found.append((start, argv))
     return found
+
+
+def _parent_and_names(pid: str) -> Tuple[str, List[str]]:
+    with open(f"{PROC_DIR}/{pid}/cmdline", "rb") as f:
+        argv = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+    with open(f"{PROC_DIR}/{pid}/stat") as f:
+        parent = f.read().rsplit(")", 1)[1].split()[1]
+    # sshd renames itself 'sshd: pi@pts/0'
+    return parent, [os.path.basename(a.split(":")[0]) for a in argv[:2]]
+
+
+def update_source() -> Optional[str]:
+    """What started the running apt or dpkg, from UPDATE_SOURCES."""
+    for pid in os.listdir(PROC_DIR):
+        if not pid.isdigit():
+            continue
+        try:
+            parent, names = _parent_and_names(pid)
+        except (OSError, IndexError, ValueError):
+            continue
+        if not names or names[0] not in ("apt-get", "apt", "dpkg"):
+            continue
+        seen = set()
+        while parent not in ("0", "1") and parent not in seen:
+            seen.add(parent)
+            try:
+                parent, names = _parent_and_names(parent)
+            except (OSError, IndexError, ValueError):
+                break
+            source = next(
+                (UPDATE_SOURCES[n] for n in names if n in UPDATE_SOURCES), None
+            )
+            if source:
+                return source
+    return None
 
 
 def _is_uu(argv: List[str]) -> bool:
@@ -652,7 +696,7 @@ class UpdateTracker:
         if installs:
             return self._install_step(min(installs), now, quick)
         if is_updating() and apt:
-            return UpdateStatus(UPDATING)
+            return UpdateStatus(UPDATING, source=update_source())
 
         self._install = None
         self._run = None

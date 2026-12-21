@@ -16,6 +16,7 @@ from pt_miniscreen.update_status import (
     UURun,
     package_history,
     planning_percent,
+    update_source,
 )
 
 T0 = 1_700_000_000.0
@@ -37,6 +38,7 @@ def test_is_updating_follows_the_update_monitor_hold_file(mocker, tmp_path):
         (UpdateStatus(PLANNING), "Preparing..."),
         (UpdateStatus(INSTALLING, 7), "Installing 7%"),
         (UpdateStatus(UPDATING), "Updating..."),
+        (UpdateStatus(UPDATING, source="USB drive"), "via USB drive..."),
     ],
 )
 def test_short_text(status, text):
@@ -183,6 +185,10 @@ def device(mocker, tmp_path):
             os.utime(paths[name], (self.start + seconds, self.start + seconds))
 
     device = Device()
+    device.source = None
+    mocker.patch.object(
+        update_status, "update_source", side_effect=lambda: device.source
+    )
     mocker.patch.object(
         update_status, "_processes", side_effect=lambda: device.processes
     )
@@ -243,6 +249,56 @@ def test_tracker_says_updating_when_it_cannot_tell_more(device):
     device.touch("UPDATE_HOLD_FILE", 0)
     device.processes = [(device.start, ["/usr/bin/dpkg", "--configure", "-a"])]
     assert tracker.poll() == UpdateStatus(UPDATING)
+
+
+def test_tracker_names_what_started_the_update(device):
+    tracker = update_status.UpdateTracker()
+    device.touch("UPDATE_HOLD_FILE", 0)
+    device.processes = [(device.start, ["/usr/bin/apt-get", "dist-upgrade", "-y"])]
+    device.source = "web portal"
+    assert tracker.poll() == UpdateStatus(UPDATING, source="web portal")
+
+
+def _fake_proc(mocker, tmp_path, processes):
+    for pid, parent, argv in processes:
+        (tmp_path / str(pid)).mkdir()
+        (tmp_path / str(pid) / "cmdline").write_bytes(
+            b"\0".join(a.encode() for a in argv) + b"\0"
+        )
+        fields = ["S", str(parent)] + ["0"] * 48
+        (tmp_path / str(pid) / "stat").write_text(f"{pid} (a b) " + " ".join(fields))
+    mocker.patch.object(update_status, "PROC_DIR", str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "starter, source",
+    [
+        (["/usr/bin/python3", "/usr/bin/pt-usb-setup", "--skip-dialog"], "USB drive"),
+        (["/usr/bin/python3", "/usr/bin/pt-os-web-portal"], "web portal"),
+        (["sshd: pi@pts/0"], "Terminal"),
+        (["lxterminal"], "Terminal"),
+        (["/usr/bin/python3", "/usr/bin/unattended-upgrade"], None),
+    ],
+)
+def test_update_source_walks_up_from_apt(mocker, tmp_path, starter, source):
+    _fake_proc(
+        mocker,
+        tmp_path,
+        [
+            (1, 0, ["/sbin/init"]),
+            (50, 1, starter),
+            (60, 50, ["-bash"]),
+            (70, 60, ["sudo", "apt-get", "dist-upgrade"]),
+            (80, 70, ["/usr/bin/apt-get", "dist-upgrade"]),
+            (90, 80, ["/usr/bin/dpkg", "--status-fd", "23", "--configure"]),
+        ],
+    )
+    assert update_source() == source
+
+
+def test_update_source_without_apt_is_unknown(mocker, tmp_path):
+    _fake_proc(mocker, tmp_path, [(1, 0, ["/sbin/init"]), (50, 1, ["sshd: pi@pts/0"])])
+    assert update_source() is None
 
 
 def test_tracker_ignores_a_pass_that_found_nothing_to_install(device):
