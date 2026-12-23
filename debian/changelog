@@ -1,4 +1,4 @@
-pi-top-4-miniscreen (7.13.2-1) bookworm; urgency=medium
+pi-top-4-miniscreen (7.14.0-1) bookworm; urgency=medium
 
   * Name what started an update that isn't the automatic one (#386)
 
