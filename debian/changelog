@@ -1,3 +1,9 @@
+pi-top-4-miniscreen (7.13.2-1) bookworm; urgency=medium
+
+  * Name what started an update that isn't the automatic one (#386)
+
+ -- pi-top <deb-maintainers@pi-top.com>  Wed, 23 Dec 2026 14:50:33 +0000
+
 pi-top-4-miniscreen (7.13.1-1) bookworm; urgency=medium
 
   * Confirm a Wi-Fi portal over HTTPS before prompting to sign in (#384)
